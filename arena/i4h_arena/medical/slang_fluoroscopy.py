@@ -16,7 +16,6 @@ from xray_simulator.display import calibrate_display
 from .carm import CArmState
 from .catheter import CatheterState
 from .catheter_attenuation import CatheterAttenuation, CatheterMaterial
-from .centerline import ordered_centerline_path
 from .fluoroscopy_display import CinematicStyle, display_frames, percentile, vessel_overlay
 from .fluoroscopy_guidance import draw_catheter_guidance
 from .patient_volume import PatientVolume
@@ -68,7 +67,7 @@ def _build_renderer(renderer_class: type, volume: np.ndarray, spacing_zyx_mm, cf
 
 
 def _contrast_bolus_mask(patient: PatientVolume) -> np.ndarray:
-    """Build the thin centerline-derived mask used by the reference DSA view."""
+    """Build a thin contrast mask from all branches of the twin's centerline."""
     centerline = patient.twin.centerline()
     if centerline is None:
         vessel_mask = patient.twin.vessel_mask_kji()
@@ -78,22 +77,22 @@ def _contrast_bolus_mask(patient: PatientVolume) -> np.ndarray:
 
     from scipy.ndimage import binary_dilation, generate_binary_structure
 
-    points_patient_mm = ordered_centerline_path(
-        centerline.points_mm,
-        centerline.edges,
-        target_spacing_mm=0.65 * patient.twin.width_mm / 40.0,
-        radii_mm=centerline.radii_mm,
-    )
     patient_to_voxel = np.linalg.inv(patient.voxel_to_volume_mm)
-    indices_xyz = np.rint(points_patient_mm @ patient_to_voxel[:3, :3].T + patient_to_voxel[:3, 3]).astype(np.int64)
+    points_xyz = centerline.points_mm @ patient_to_voxel[:3, :3].T + patient_to_voxel[:3, 3]
+    samples_xyz = [points_xyz]
+    for start_idx, end_idx in centerline.edges:
+        start, end = points_xyz[[start_idx, end_idx]]
+        # Sample at half-voxel intervals so even long edges leave a continuous trace.
+        intervals = int(np.ceil(2 * np.max(np.abs(end - start))))
+        samples_xyz.append(np.linspace(start, end, intervals + 1))
+    indices_xyz = np.rint(np.concatenate(samples_xyz)).astype(np.int64)
     shape_xyz = np.asarray(patient.shape_zyx[::-1], dtype=np.int64)
     valid = np.all((indices_xyz >= 0) & (indices_xyz < shape_xyz), axis=1)
     indices_xyz = indices_xyz[valid]
     mask = np.zeros(patient.shape_zyx, dtype=np.uint8)
     mask[indices_xyz[:, 2], indices_xyz[:, 1], indices_xyz[:, 0]] = 1
 
-    # Match the reference's tight connected guide tube rather than boosting
-    # the complete artery tree, which produces a dark projected blob.
+    # Keep a narrow contrast trace around the centerline branches.
     dilation_mm = 1.2
     iterations = max(1, int(round(dilation_mm / min(patient.spacing_xyz_mm))))
     return binary_dilation(
