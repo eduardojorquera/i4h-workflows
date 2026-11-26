@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
@@ -43,6 +44,21 @@ from i4h_common.types import JointState
 #: default keeps a third of the budget back for the steering, pausing and
 #: correcting that the insertion arithmetic ignores.
 DEFAULT_INSERTION_ALLOWANCE_M = 0.12
+INSERTION_ALLOWANCE_ENV_VAR = "I4H_CATHETER_INSERTION_ALLOWANCE_MM"
+
+
+def insertion_allowance_m() -> float:
+    """Read the remaining route length requested for patient-twin reset."""
+    raw = os.environ.get(INSERTION_ALLOWANCE_ENV_VAR)
+    if raw is None:
+        return DEFAULT_INSERTION_ALLOWANCE_M
+    try:
+        millimetres = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{INSERTION_ALLOWANCE_ENV_VAR} must be a positive finite number") from exc
+    if not math.isfinite(millimetres) or millimetres <= 0.0:
+        raise ValueError(f"{INSERTION_ALLOWANCE_ENV_VAR} must be a positive finite number")
+    return millimetres / 1000.0
 
 
 def route_initial_catheter_length_m(
@@ -409,7 +425,8 @@ class CatheterEmbodiment:
         path_world_m = twin.patient_mm_to_world(path_patient_mm)
         path_segments = np.linalg.norm(np.diff(path_world_m, axis=0), axis=1)
         path_length = float(np.sum(path_segments))
-        length = route_initial_catheter_length_m(path_length)
+        allowance_m = insertion_allowance_m()
+        length = route_initial_catheter_length_m(path_length, allowance_m=allowance_m)
         start = path_world_m[0]
         direction = path_world_m[1] - path_world_m[0]
         direction /= np.linalg.norm(direction)
@@ -465,7 +482,7 @@ class CatheterEmbodiment:
         # margin, so it always covers more than the route still to be
         # navigated and never prescribes an unmade choice.
         self.rod_spec.track_guidance = True
-        self.rod_spec.track_free_distal_length_m = 1.5 * DEFAULT_INSERTION_ALLOWANCE_M
+        self.rod_spec.track_free_distal_length_m = 1.5 * allowance_m
         # Both of these were attempts to damp the fold the tangent feed
         # produces, and neither worked. Guidance skips the very particle
         # insertion prescribes, so with the rail on node 1 still fell from
