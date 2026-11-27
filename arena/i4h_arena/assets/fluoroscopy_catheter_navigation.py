@@ -13,6 +13,7 @@ import isaaclab.sim as sim_utils
 import numpy as np
 from isaaclab.assets import AssetBaseCfg
 from isaaclab.scene import InteractiveSceneCfg
+from isaaclab.sim.utils.prims import clone
 from isaaclab.utils.configclass import configclass
 from isaaclab_arena.assets.asset import Asset
 
@@ -148,17 +149,10 @@ class FluoroscopyCatheterNavigationSceneCfg(InteractiveSceneCfg):
     fluoroscopy = FluoroscopySensorCfg(
         prim_path="{ENV_REGEX_NS}/Fluoroscopy",
         update_period=1.0 / 15.0,
-        # Do not lower this to save recording bytes. The DRR cost per frame is
-        # what sets the scene's wall-clock step rate, and teleoperation is
-        # calibrated against that rate: insertion is a velocity in simulation
-        # time but the operator spends it in wall time, and ``key_hold_ttl_s``
-        # is spent in wall time too. Dropping to 256 renders sixteen times
-        # faster, so a held W key buys sixteen times the insertion per second
-        # and the tip overshoots the detector and runs off the usable
-        # centerline. Store fewer bytes by downsampling on the recording side,
-        # not by rendering less.
-        width=1024,
-        height=1024,
+        # Lower pixel count for interactive rendering. Faster wall-clock steps
+        # can make held teleop keys move the catheter farther per real second.
+        width=512,
+        height=512,
         backend="synthetic",
         demo_catheter=False,
         dsa=True,
@@ -468,4 +462,63 @@ def make_assets(
     assets = [ConfigAsset(name, deepcopy(getattr(source, name))) for name in names]
     assets.extend(_hospital_room_assets())
     assets.extend(_carm_visual_assets())
+    return assets
+
+
+@clone
+def _spawn_vessel_anatomy(
+    prim_path: str,
+    cfg: sim_utils.UsdFileCfg,
+    translation: tuple[float, float, float] | None = None,
+    orientation: tuple[float, float, float, float] | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Hide the patient exterior before Isaac Lab clones the vessel asset."""
+    from pxr import UsdGeom
+
+    prim = sim_utils.spawn_from_usd(prim_path, cfg, translation, orientation, **kwargs)
+    exterior = prim.GetChild("Exterior")
+    if exterior:
+        UsdGeom.Imageable(exterior).MakeInvisible()
+    return prim
+
+
+def make_vessel_only_assets(
+    patient_twin_manifest: str | None,
+    target_world_m: tuple[float, float, float] | None,
+) -> list[ConfigAsset]:
+    """Build the 3D navigation view with the existing catheter action layout."""
+    source = FluoroscopyCatheterNavigationSceneCfg(env_spacing=4.0)
+    # Keep the invisible orbit root so keyboard, demo, and replay share the
+    # same four-channel action and joint-state contract.
+    assets = [ConfigAsset(name, deepcopy(getattr(source, name))) for name in ("light", "carm_orbit_root")]
+    if patient_twin_manifest is None:
+        return assets
+    if target_world_m is None:
+        raise ValueError("--no-cameras navigation requires centerline points and edges in the patient twin.")
+    anatomy = _patient_asset(source.patient, patient_twin_manifest)
+    if not isinstance(anatomy.spawn, sim_utils.UsdFileCfg):
+        raise ValueError("--no-cameras navigation requires an anatomy_usd artifact to display the vessels.")
+    anatomy.spawn.func = _spawn_vessel_anatomy
+    anatomy.spawn.visual_material = sim_utils.PreviewSurfaceCfg(
+        diffuse_color=(0.28, 0.65, 0.82), opacity=0.28, roughness=0.5
+    )
+    assets.extend(
+        (
+            ConfigAsset("patient", anatomy),
+            ConfigAsset(
+                "navigation_target",
+                AssetBaseCfg(
+                    prim_path="{ENV_REGEX_NS}/NavigationTarget",
+                    spawn=sim_utils.SphereCfg(
+                        radius=0.003,
+                        visual_material=sim_utils.PreviewSurfaceCfg(
+                            diffuse_color=(1.0, 0.64, 0.12), emissive_color=(0.45, 0.22, 0.02)
+                        ),
+                    ),
+                    init_state=AssetBaseCfg.InitialStateCfg(pos=target_world_m),
+                ),
+            ),
+        )
+    )
     return assets

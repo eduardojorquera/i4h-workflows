@@ -70,6 +70,17 @@ def test_fluoroscopy_device_is_automatic_by_default() -> None:
     assert _fluoroscopy_args().fluoro_device == "auto"
 
 
+def test_no_cameras_skips_the_fluoroscopy_device_probe(monkeypatch) -> None:
+    from i4h_arena.cli import _resolve_fluoroscopy_device
+
+    calls = _device_check(monkeypatch, "CUDA unavailable")
+    args = _fluoroscopy_args("--no-cameras", "--patient-twin", "/tmp/twin.yaml", "--fluoro-device", "cuda")
+
+    _resolve_fluoroscopy_device(args)
+
+    assert calls == []
+
+
 def test_a_cuda_fluoroscopy_device_slang_cannot_create_stops_the_run_before_kit(monkeypatch) -> None:
     from i4h_arena.cli import _resolve_fluoroscopy_device
 

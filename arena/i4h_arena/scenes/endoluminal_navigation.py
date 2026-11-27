@@ -64,26 +64,42 @@ class EndoluminalNavigationScene(Scene):
         embodiment = CatheterRLEmbodiment if self._wants_flat_rl_observations else CatheterEmbodiment
         return embodiment(patient_twin_manifest=self.args.patient_twin)
 
+    @property
+    def _vessel_only(self) -> bool:
+        return bool(getattr(self.args, "no_cameras", False))
+
+    def configure_args(self, args: Any) -> None:
+        super().configure_args(args)
+        if self._vessel_only and getattr(args, "mode", None) in {"policy_n17", "validate_fluoroscopy"}:
+            raise ValueError(f"{args.mode} requires fluoroscopy. Choose a camera-free mode with --no-cameras.")
+
     def build(self) -> Any:
         from isaaclab_arena.environments.isaaclab_arena_environment import IsaacLabArenaEnvironment
         from isaaclab_arena.scene.scene import Scene as ArenaScene
 
-        from i4h_arena.assets.fluoroscopy_catheter_navigation import make_assets
+        from i4h_arena.assets.fluoroscopy_catheter_navigation import make_assets, make_vessel_only_assets
 
         # Kept so ``make_view`` can record the tip's distance to the same target
         # arrival is judged against, rather than a second copy of it.
         self._embodiment = self._make_embodiment()
+        if self._vessel_only:
+            self._embodiment.fluoroscopy_observation_enabled = False
+            if getattr(self.args, "headless", False):
+                self._embodiment.scene_config.catheter.debug_vis = False
+                assets = make_vessel_only_assets(None, None)
+            else:
+                assets = make_vessel_only_assets(self.args.patient_twin, self._navigation_target_world_m)
+        else:
+            assets = make_assets(
+                fluoro_backend=resolve_fluoroscopy_backend(self.args.fluoro_backend, self.args.patient_twin),
+                fluoro_device=self.args.fluoro_device,
+                patient_twin_manifest=self.args.patient_twin,
+                hu_to_mu_preset=self.args.hu_to_mu,
+            )
         return IsaacLabArenaEnvironment(
             name=self.name,
             embodiment=self._embodiment,
-            scene=ArenaScene(
-                assets=make_assets(
-                    fluoro_backend=resolve_fluoroscopy_backend(self.args.fluoro_backend, self.args.patient_twin),
-                    fluoro_device=self.args.fluoro_device,
-                    patient_twin_manifest=self.args.patient_twin,
-                    hu_to_mu_preset=self.args.hu_to_mu,
-                )
-            ),
+            scene=ArenaScene(assets=assets),
             task=None,
             # Registers the Gym ID under the kwarg Isaac Lab's stock RSL-RL
             # scripts read their agent config from, so `train_rsl_rl.py --task
@@ -118,12 +134,22 @@ class EndoluminalNavigationScene(Scene):
         # A wider three-quarter view keeps the detector, arc, support, patient, and table
         # visible together in the viewport's narrower docked layout.
         env_cfg.viewer = ViewerCfg(eye=(2.45, -1.65, 1.65), lookat=(-0.25, 0.12, 0.78))
+        if self._vessel_only and self._navigation_target_world_m is not None:
+            import numpy as np
+
+            route = np.asarray(self._embodiment.rod_spec.initial_path_world_m)
+            lower, upper = route.min(axis=0), route.max(axis=0)
+            center = (lower + upper) * 0.5
+            extent = max(float(np.linalg.norm(upper - lower)), 0.15)
+            eye = center + extent * np.array((0.85, -1.25, 0.65))
+            env_cfg.viewer = ViewerCfg(eye=tuple(eye.tolist()), lookat=tuple(center.tolist()))
         env_cfg.sim.render.enable_translucency = True
 
     def make_view(self, env: Any) -> ArenaSceneView:
-        from i4h_arena.medical.fluoroscopy_sources import bind_fluoroscopy_sources
+        if not self._vessel_only:
+            from i4h_arena.medical.fluoroscopy_sources import bind_fluoroscopy_sources
 
-        bind_fluoroscopy_sources(env.unwrapped)
+            bind_fluoroscopy_sources(env.unwrapped)
         catheter = env.unwrapped.scene["catheter"]
         carm_orbit = env.unwrapped.action_manager.get_term("carm_orbit")
 
@@ -133,13 +159,17 @@ class EndoluminalNavigationScene(Scene):
             env,
             objects=self.spec.objects,
             robots=self.spec.robots,
-            cameras=self.spec.cameras,
+            cameras=() if self._vessel_only else self.spec.cameras,
             gripper=False,
             joint_state_providers=self._joint_state_providers(env, catheter, carm_orbit),
             # The four commanded joints and the projection cannot tell a clean
             # run from one where the wire coiled, so a recording needs the rod's
             # own shape alongside them to be judged after the fact.
-            diagnostics_provider=CatheterEpisodeDiagnostics(catheter, target_world_m=self._navigation_target_world_m),
+            diagnostics_provider=CatheterEpisodeDiagnostics(
+                catheter,
+                target_world_m=self._navigation_target_world_m,
+                trajectory_only=getattr(self.args, "mode", None) == "rule-based",
+            ),
         )
 
     def _joint_state_providers(self, env: Any, catheter: Any, carm_orbit: Any) -> dict[str, Any]:

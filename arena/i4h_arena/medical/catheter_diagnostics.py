@@ -52,8 +52,15 @@ class CatheterEpisodeDiagnostics:
     recording that is already writing images.
     """
 
-    def __init__(self, catheter: Any, *, target_world_m: Iterable[float] | None = None) -> None:
+    def __init__(
+        self,
+        catheter: Any,
+        *,
+        target_world_m: Iterable[float] | None = None,
+        trajectory_only: bool = False,
+    ) -> None:
         self._catheter = catheter
+        self._trajectory_only = trajectory_only
         self._target_world_m = None if target_world_m is None else np.asarray(tuple(target_world_m), dtype=np.float64)
 
     def diagnostics(self) -> dict[str, float | np.ndarray]:
@@ -67,7 +74,12 @@ class CatheterEpisodeDiagnostics:
         }
         if self._target_world_m is not None:
             values["tip_target_distance_m"] = float(np.linalg.norm(points[-1] - self._target_world_m))
-        values.update(self._containment(points))
+        if self._trajectory_only:
+            values["catheter_points_world_m"] = points.astype(np.float32)
+            if self._target_world_m is not None:
+                values["target_world_m"] = self._target_world_m.astype(np.float32)
+        else:
+            values.update(self._containment(points))
         return values
 
     def _points_world_m(self) -> np.ndarray | None:

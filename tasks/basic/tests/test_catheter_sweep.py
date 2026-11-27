@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from i4h_engine.status import Status
+from i4h_tasks.basic.medical.catheter_forward import CatheterForward
 from i4h_tasks.basic.medical.catheter_sweep import CatheterSweep
 
 
@@ -73,3 +74,18 @@ def test_default_sweep_holds_still_stops_and_steers_before_retraction():
     np.testing.assert_array_equal(actions[forward[-1] + 1 : forward[-1] + 11], 0)
     assert abs(float(actions[:, 2].sum()) * ctx.dt) < 0.02
     np.testing.assert_array_equal(actions[-1], 0)
+
+
+
+def test_constant_forward_feed_until_arrival():
+    controller = CatheterForward()
+    arrived = np.array([False, False])
+    act = _Actuation()
+    ctx = SimpleNamespace(act=act, scene=SimpleNamespace(termination=lambda _: arrived), num_envs=2)
+
+    for _ in range(3):
+        assert controller.tick(ctx) is Status.RUNNING
+        np.testing.assert_allclose(act.value, [[0.009, 0, 0, 0]] * 2)
+
+    arrived[:] = True
+    assert controller.tick(ctx) is Status.SUCCESS

@@ -379,6 +379,9 @@ def _resolve_fluoroscopy_device(args: argparse.Namespace) -> None:
     Vulkan on hosts without a usable CUDA Toolkit. An explicit ``cuda`` still fails in
     seconds rather than after Kit boots.
     """
+    if args.no_cameras:
+        return
+
     from i4h_arena.scenes.endoluminal_navigation import resolve_fluoroscopy_backend
 
     if resolve_fluoroscopy_backend(args.fluoro_backend, args.patient_twin) != "slang":

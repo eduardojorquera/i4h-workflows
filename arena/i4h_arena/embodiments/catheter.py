@@ -388,6 +388,7 @@ class CatheterEmbodiment:
     """Minimal Arena embodiment whose scene entity is an external rod solver."""
 
     name = "catheter"
+    fluoroscopy_observation_enabled = True
     tags: ClassVar[list[str]] = ["embodiment", "medical", "catheter"]
 
     def __init__(self, patient_twin_manifest: str | None = None) -> None:
@@ -529,10 +530,13 @@ class CatheterEmbodiment:
             return None
         from i4h_arena.envcfg.endoluminal_navigation import navigation_observations_cfg
 
-        return navigation_observations_cfg(
+        config = navigation_observations_cfg(
             self.navigation_target_world_m,
             route_world_m=self.rod_spec.initial_path_world_m,
         )
+        if not self.fluoroscopy_observation_enabled:
+            config.policy.fluoroscopy_rgb = None
+        return config
 
     def get_events_cfg(self) -> Any:
         if self.navigation_target_world_m is None:

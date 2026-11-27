@@ -35,6 +35,9 @@ WORKFLOW = Workflow(
         ),
         "policy_n17": lambda: policy("gr00t_n17/catheter_navigation", until=success),
         "replay": replay,
+        "rule-based": lambda: TaskGraph(description="Constant forward catheter feed at 9 mm/s.").flow(
+            task("basic/catheter_forward")
+        ),
         "demo": lambda: TaskGraph(description="Deterministic catheter/fluoroscopy demonstration.").flow(
             task("basic/catheter_sweep")
         ),

@@ -6,7 +6,7 @@ Workflows for navigation and intervention through luminal anatomy.
 
 | Workflow | Demonstration | Supported modes ([guide](../../i4h_workflow_modes/README.md)) |
 | --- | --- | --- |
-| [`endoluminal_navigation`](endoluminal_navigation.py) | Navigate a catheter and movable C-arm with a live fluoroscopy view. | `demo`, `policy_n17`, `teleop`, `replay`, `validate_fluoroscopy`, `idle` |
+| [`endoluminal_navigation`](endoluminal_navigation.py) | Navigate a catheter and movable C-arm with a live fluoroscopy view. | `demo`, `policy_n17`, `teleop`, `rule-based`, `replay`, `validate_fluoroscopy`, `idle` |
 | [`endoluminal_navigation_arm`](endoluminal_navigation_arm.py) | The same navigation with the catheter drive carried on a Franka Panda flange. | `demo`, `policy_n17`, `teleop`, `replay`, `idle` |
 
 `demo`, `policy_n17` and `validate_fluoroscopy` are workflow-specific extensions, not standard run modes.
@@ -47,6 +47,41 @@ Run the procedural demonstration without patient data:
 ```
 
 This uses a procedural patient shape, synthetic fluoroscopy, and the default physics settings. The catheter still runs on the Newton rod solver, but with no vessel to contain it.
+
+### Headless forward feed and playback
+
+Run from the workflow repository root with the prepared patient twin.
+
+```bash
+TWIN=patients_data/patient_twins/s0011_aorta_bif_connected/patient_twin.yaml
+RUN="runs/endoluminal_navigation/$(date +%Y%m%d_%H%M%S)"
+./run.sh endoluminal_navigation --rule-based --headless --no-cameras \
+  --patient-twin "$TWIN" --run-dir "$RUN" --record forward.hdf5 --record-failures
+
+arena/.venv/bin/python scripts/catheter_playback.py "$RUN/forward.hdf5" \
+  --patient-twin "$TWIN" --output "$RUN/playback.html"
+```
+
+The controller requests constant forward insertion at 9 mm/s with zero rotation
+and steering. It stops on arrival or the episode limit. A capped run can exit
+with an unsuccessful status and still save a trajectory with `--record-failures`.
+
+Open `playback.html` in a browser. Play or scrub through the recorded rod, drag to
+rotate the view, and adjust playback speed. The browser draws the reference
+lumen around the recorded catheter positions. Simulation still uses Newton and
+requires the Isaac Sim GPU runtime.
+
+To record fluoroscopy alongside the catheter, omit `--no-cameras` and start a
+new run. The same export command adds a synchronized fluoroscopy panel when
+the recording contains images. Rendering and storing the images adds work to
+the headless run. Existing vessel-only recordings still export as before.
+
+To start farther upstream, prefix the headless command with
+`I4H_CATHETER_INSERTION_ALLOWANCE_MM=462`. For the connected s0011 twin above,
+this places the tip about 20 mm before the iliac bifurcation, roughly 342 mm
+upstream of the default start. The value is the distance left along the route.
+At 9 mm/s, the 600-step episode can command at most 180 mm of insertion, so
+keep `--record-failures` to save this partial traversal for playback.
 
 ### Patient CT
 

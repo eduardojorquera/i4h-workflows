@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+summary: Feed the catheter forward at a constant 9 mm/s until arrival or the episode limit
+impl: i4h_tasks.basic.medical.catheter_forward:CatheterForward

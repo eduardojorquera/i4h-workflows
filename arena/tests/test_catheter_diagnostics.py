@@ -109,6 +109,20 @@ def test_only_the_first_environment_is_measured():
     np.testing.assert_allclose(provider.diagnostics()["tip_world_m"], [0.04, 0.0, 0.0], atol=1e-6)
 
 
+def test_trajectory_only_copies_the_complete_first_rod_without_containment(monkeypatch):
+    def unexpected_containment(_points):
+        pytest.fail("trajectory recording ran the expensive containment diagnostic")
+
+    monkeypatch.setattr(CatheterEpisodeDiagnostics, "_containment", staticmethod(unexpected_containment))
+    points = _straight_rod(num_envs=2)
+    target = (0.04, 0.03, 0.0)
+    provider = CatheterEpisodeDiagnostics(_Catheter(points), target_world_m=target, trajectory_only=True)
+
+    values = provider.diagnostics()
+    np.testing.assert_allclose(values["catheter_points_world_m"], points[0])
+    np.testing.assert_allclose(values["target_world_m"], target)
+
+
 def test_a_scene_without_a_target_still_records_the_tip():
     """A phantom scene has no centerline and so no goal, which is not a failure."""
     values = CatheterEpisodeDiagnostics(_Catheter(_straight_rod())).diagnostics()
