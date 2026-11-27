@@ -159,6 +159,25 @@ def test_a_zero_or_positive_episode_step_cap_parses(value, expected) -> None:
     assert build_parser().parse_args(["--workflow", "example", "--episode-steps", value]).episode_steps == expected
 
 
+@pytest.mark.parametrize(
+    ("mode", "headless", "accepted"),
+    [("rule-based", True, True), ("rule-based", False, False), ("demo", True, False)],
+)
+def test_only_headless_forward_runs_can_raise_the_endoluminal_step_cap(mode, headless, accepted, capsys):
+    from i4h_arena.cli import main
+
+    args = ["--workflow", "endoluminal_navigation", "--mode", mode, "--episode-steps", "1800", "--dry-run"]
+    if headless:
+        args.append("--headless")
+    if accepted:
+        assert main(args) == 0
+    else:
+        with pytest.raises(SystemExit) as exit_info:
+            main(args)
+        assert exit_info.value.code == 2
+        assert "--episode-steps cannot exceed 600" in capsys.readouterr().err
+
+
 def _view_sensor_args(*extra: str):
     return build_parser().parse_args(["--workflow", "example", *extra])
 

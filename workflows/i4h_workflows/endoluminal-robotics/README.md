@@ -89,8 +89,10 @@ To start farther upstream, prefix the headless command with
 `I4H_CATHETER_INSERTION_ALLOWANCE_MM=462`. For the connected s0011 twin above,
 this places the tip about 20 mm before the iliac bifurcation, roughly 342 mm
 upstream of the default start. The value is the distance left along the route.
-At 9 mm/s, the 600-step episode can command at most 180 mm of insertion, so
-keep `--record-failures` to save this partial traversal for playback.
+At 9 mm/s, the default 600-step episode can command up to 180 mm of
+insertion. For longer headless forward runs, pass `--episode-steps 1800`.
+That allows up to 60 seconds of simulated time. Keep `--record-failures` to
+save the run if the catheter stops short of the goal.
 
 ### Fixed-length catheter with an external guide rail
 
@@ -113,7 +115,7 @@ about 174 mm starts inside the lumen and 342 mm starts on a straight rail
 behind the access point. The rail constrains lateral motion behind the inlet
 and permits axial feed. It omits sheath friction. The full shaft is part of
 the recording. Add `--no-cameras` for a faster vessel-only recording.
-The 600-step cap still applies.
+The default is 600 steps. Use `--episode-steps` to extend a headless forward run.
 
 ### Patient CT
 

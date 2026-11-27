@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="episode_steps",
         type=_step_cap,
         default=0,
-        help="cap per episode; 0 uses the workflow/scene default",
+        help="cap per episode; 0 uses the default; headless catheter forward runs can raise it",
     )
     episodes.add_argument("--seed", type=int, default=None)
 
@@ -192,7 +192,10 @@ def main(argv: list[str] | None = None) -> int:
     workflow = _build(args, resolve_workflow)
     scene_spec = default_registry().scene(workflow.scene).for_mode(workflow.mode)
     declared_cap = scene_spec.max_steps
-    if args.episode_steps > declared_cap:
+    headless_forward = (
+        args.headless and workflow.scene == "endoluminal_navigation" and workflow.mode == "rule-based"
+    )
+    if args.episode_steps > declared_cap and not headless_forward:
         parser.error(
             f"--episode-steps cannot exceed {declared_cap} for {args.workflow}; "
             "the validated per-environment cap may only be lowered"

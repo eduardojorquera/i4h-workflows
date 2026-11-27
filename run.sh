@@ -20,7 +20,7 @@
 # Common options:
 #   --episodes N          successful episodes requested
 #   --attempts N          retries allowed per requested episode
-#   --episode-steps N     lower per-episode step cap; never raises the workflow cap
+#   --episode-steps N     override episode cap; headless catheter forward runs can raise it
 #   --record [PATH]       write HDF5 episodes; default RUN_DIR/demos.hdf5
 #   --record-failures     retain failed attempts too
 #   --run-dir PATH        put launcher/backend/arena logs here; created automatically
