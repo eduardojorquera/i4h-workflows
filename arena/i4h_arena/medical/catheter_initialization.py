@@ -8,9 +8,74 @@ curved vessel must not manufacture that curve into its unloaded shape.
 
 from __future__ import annotations
 
+import math
+import os
 from typing import Any
 
 import numpy as np
+
+
+DEFAULT_INSERTION_ALLOWANCE_M = 0.12
+INSERTION_ALLOWANCE_ENV_VAR = "I4H_CATHETER_INSERTION_ALLOWANCE_MM"
+
+
+def insertion_allowance_m() -> float:
+    """Read the remaining route length requested for patient-twin reset."""
+    raw = os.environ.get(INSERTION_ALLOWANCE_ENV_VAR)
+    if raw is None:
+        return DEFAULT_INSERTION_ALLOWANCE_M
+    try:
+        millimetres = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{INSERTION_ALLOWANCE_ENV_VAR} must be a positive finite number") from exc
+    if not math.isfinite(millimetres) or millimetres <= 0.0:
+        raise ValueError(f"{INSERTION_ALLOWANCE_ENV_VAR} must be a positive finite number")
+    return millimetres / 1000.0
+
+
+def route_initial_catheter_length_m(
+    route_length_m: float,
+    *,
+    allowance_m: float = DEFAULT_INSERTION_ALLOWANCE_M,
+) -> float:
+    """Return the seeded in-vessel length, keeping at least 10% of the route seeded."""
+    route_length_m = float(route_length_m)
+    if not math.isfinite(route_length_m) or route_length_m <= 0.0:
+        raise ValueError(f"route_length_m must be positive and finite, got {route_length_m}")
+    allowance_m = float(allowance_m)
+    if not math.isfinite(allowance_m) or allowance_m <= 0.0:
+        raise ValueError(f"allowance_m must be positive and finite, got {allowance_m}")
+    return max(0.1 * route_length_m, route_length_m - allowance_m)
+
+
+def catheter_shaft_lengths_m(
+    route_length_m: float,
+    allowance_m: float,
+    *,
+    external_guide: bool = False,
+    requested_length_m: float | None = None,
+) -> tuple[float, float]:
+    """Return total shaft length and the length behind the inlet at reset."""
+    inserted = route_initial_catheter_length_m(route_length_m, allowance_m=allowance_m)
+    if requested_length_m is None:
+        if not external_guide:
+            return inserted, 0.0
+        baseline = route_initial_catheter_length_m(route_length_m)
+        if baseline < inserted:
+            raise ValueError(
+                f"The guide rail requires an insertion allowance of at least {DEFAULT_INSERTION_ALLOWANCE_M * 1000:g} mm."
+            )
+        return baseline, baseline - inserted
+
+    if not math.isfinite(requested_length_m) or requested_length_m <= 0:
+        raise ValueError("--catheter-length-mm must be positive and finite")
+    if requested_length_m < inserted - 1e-9:
+        raise ValueError(
+            f"--catheter-length-mm must cover the {inserted * 1000:.3f} mm already inside the vessel. "
+            f"Use a longer catheter or increase {INSERTION_ALLOWANCE_ENV_VAR}."
+        )
+    total = max(requested_length_m, inserted)
+    return total, total - inserted
 
 
 def _multiply(a: np.ndarray, b: np.ndarray) -> np.ndarray:

@@ -886,6 +886,7 @@ class CatheterRodSpec:
     initial_path_world_m: tuple[tuple[float, float, float], ...] | None = None
     lumen_radii_m: tuple[float, ...] | None = None
     external_guide_length_m: float = 0.0
+    use_navigation_inlet: bool = False
     physical_rotational_inertia: bool = True
     containment_stage: str = "post"
     track_guidance: bool = False
@@ -943,8 +944,8 @@ class CatheterRodSpec:
             raise ValueError(f"tip_bend_fraction must be in (0, 1], got {self.tip_bend_fraction}")
         if not 0.0 <= self.external_guide_length_m < self.length_m:
             raise ValueError("external guide length must be nonnegative and shorter than the catheter")
-        if self.external_guide_length_m and self.initial_path_world_m is None:
-            raise ValueError("an external guide requires an anatomical route")
+        if (self.external_guide_length_m or self.use_navigation_inlet) and self.initial_path_world_m is None:
+            raise ValueError("a custom inlet requires an anatomical route")
         if self.lumen_radii_m is not None:
             if self.initial_path_world_m is None:
                 raise ValueError("lumen_radii_m describes initial_path_world_m, which is unset")
@@ -1424,7 +1425,7 @@ class CatheterRodHandle:
                 f"{self._spec.patient_twin_manifest} has no centerline artifacts, so the "
                 "deformable vessel cannot be built; pass vessel_enabled=False to run without one"
             )
-        if self._spec.external_guide_length_m:
+        if self._spec.external_guide_length_m or self._spec.use_navigation_inlet:
             # The navigation access endpoint can differ from the centerline
             # tree's default root; choose its actual adjacent lumen segment.
             inlet = np.asarray(self._spec.initial_path_world_m[0])
@@ -1434,7 +1435,7 @@ class CatheterRodHandle:
             edges = vessel.edges.numpy()[: vessel.edges_per_env]
             neighbors = np.concatenate((edges[edges[:, 0] == root, 1], edges[edges[:, 1] == root, 0]))
             if distances[root] > 1e-4 or len(neighbors) != 1:
-                raise ValueError("The external guide must meet an endpoint of the vessel centerline.")
+                raise ValueError("The navigation inlet must meet an endpoint of the vessel centerline.")
             vessel.open_root = root
             vessel.open_root_neighbor = int(neighbors[0])
         return vessel

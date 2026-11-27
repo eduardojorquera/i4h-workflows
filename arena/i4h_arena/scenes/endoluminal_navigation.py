@@ -63,8 +63,11 @@ class EndoluminalNavigationScene(Scene):
         from i4h_arena.embodiments.catheter import CatheterEmbodiment, CatheterRLEmbodiment
 
         embodiment = CatheterRLEmbodiment if self._wants_flat_rl_observations else CatheterEmbodiment
+        length_mm = getattr(self.args, "catheter_length_mm", None)
         return embodiment(
             patient_twin_manifest=self.args.patient_twin,
+            navigation_route_manifest=getattr(self.args, "navigation_route", None),
+            catheter_length_m=None if length_mm is None else length_mm / 1000.0,
             external_guide=os.environ.get("I4H_CATHETER_GUIDE_RAIL") == "1",
         )
 
@@ -162,6 +165,8 @@ class EndoluminalNavigationScene(Scene):
 
         from i4h_arena.medical.catheter_diagnostics import CatheterEpisodeDiagnostics
 
+        route = self._embodiment.rod_spec.initial_path_world_m if self._embodiment is not None else None
+
         return ArenaSceneView(
             env,
             objects=self.spec.objects,
@@ -175,6 +180,7 @@ class EndoluminalNavigationScene(Scene):
             diagnostics_provider=CatheterEpisodeDiagnostics(
                 catheter,
                 target_world_m=self._navigation_target_world_m,
+                inlet_world_m=None if route is None else route[:2],
                 trajectory_only=getattr(self.args, "mode", None) == "rule-based",
             ),
         )

@@ -58,9 +58,11 @@ class CatheterEpisodeDiagnostics:
         *,
         target_world_m: Iterable[float] | None = None,
         trajectory_only: bool = False,
+        inlet_world_m: Iterable[Iterable[float]] | None = None,
     ) -> None:
         self._catheter = catheter
         self._trajectory_only = trajectory_only
+        self._inlet_world_m = None if inlet_world_m is None else np.asarray(inlet_world_m, dtype=np.float32)
         self._target_world_m = None if target_world_m is None else np.asarray(tuple(target_world_m), dtype=np.float64)
 
     def diagnostics(self) -> dict[str, float | np.ndarray]:
@@ -76,6 +78,8 @@ class CatheterEpisodeDiagnostics:
             values["tip_target_distance_m"] = float(np.linalg.norm(points[-1] - self._target_world_m))
         if self._trajectory_only:
             values["catheter_points_world_m"] = points.astype(np.float32)
+            if self._inlet_world_m is not None:
+                values["navigation_inlet_world_m"] = self._inlet_world_m
             if self._target_world_m is not None:
                 values["target_world_m"] = self._target_world_m.astype(np.float32)
         else:

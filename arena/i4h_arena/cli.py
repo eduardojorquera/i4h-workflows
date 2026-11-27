@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import logging
+import math
 import os
 import stat
 import sys
@@ -35,6 +36,16 @@ def _step_cap(value: str) -> int:
     if steps < 0:
         raise argparse.ArgumentTypeError(f"must be 0 (the scene default) or a positive cap, got {steps}")
     return steps
+
+
+def _positive_length_mm(value: str) -> float:
+    try:
+        length = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a positive finite length in millimetres") from None
+    if not math.isfinite(length) or length <= 0:
+        raise argparse.ArgumentTypeError("must be a positive finite length in millimetres")
+    return length
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -145,6 +156,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="patient-twin YAML manifest used by patient-specific medical sensors",
     )
     simulation.add_argument(
+        "--catheter-length-mm",
+        type=_positive_length_mm,
+        metavar="MM",
+        help="total catheter length; shaft behind the vessel entry follows the guide rail",
+    )
+    simulation.add_argument(
+        "--navigation-route",
+        default=None,
+        metavar="ROUTE_TWIN",
+        help="use an exported route twin for entry and goal while --patient-twin supplies the vessel tree",
+    )
+    simulation.add_argument(
         "--view-sensor",
         action="append",
         default=None,
@@ -201,6 +224,28 @@ def main(argv: list[str] | None = None) -> int:
             "the validated per-environment cap may only be lowered"
         )
     _check_view_sensors(parser, args, scene_spec.cameras)
+    if args.navigation_route or args.catheter_length_mm is not None:
+        option = "--navigation-route" if args.navigation_route else "--catheter-length-mm"
+        if workflow.scene != "endoluminal_navigation" or workflow.mode.startswith("policy"):
+            parser.error(f"{option} requires the standalone endoluminal navigation scene in a non-policy mode")
+        if not args.patient_twin:
+            parser.error(f"{option} requires --patient-twin with a vessel centerline")
+        from i4h_arena.medical.catheter_initialization import catheter_shaft_lengths_m, insertion_allowance_m
+        from i4h_common.navigation_route import load_route_override, navigation_route_for_twin
+        from i4h_common.patient_twin import PatientTwin
+        from yaml import YAMLError
+
+        try:
+            twin = PatientTwin.load(args.patient_twin)
+            route = (
+                load_route_override(twin, args.navigation_route) if args.navigation_route else navigation_route_for_twin(twin)
+            )
+            if args.catheter_length_mm is not None:
+                catheter_shaft_lengths_m(
+                    route.total_length_m, insertion_allowance_m(), requested_length_m=args.catheter_length_mm / 1000.0
+                )
+        except (OSError, ValueError, KeyError, RuntimeError, YAMLError) as exc:
+            parser.error(str(exc))
     overridden = apply_overrides(
         workflow.graph,
         checkpoint=args.checkpoint,

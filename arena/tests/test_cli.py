@@ -178,6 +178,18 @@ def test_only_headless_forward_runs_can_raise_the_endoluminal_step_cap(mode, hea
         assert "--episode-steps cannot exceed 600" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("value", ["0", "-10", "nan", "inf", "invalid"])
+def test_explicit_catheter_length_requires_positive_finite_millimetres(value):
+    with pytest.raises(SystemExit) as exit_info:
+        build_parser().parse_args(["--workflow", "endoluminal_navigation", "--catheter-length-mm", value])
+    assert exit_info.value.code == 2
+
+
+def test_explicit_catheter_length_accepts_fractional_millimetres():
+    args = build_parser().parse_args(["--workflow", "endoluminal_navigation", "--catheter-length-mm", "800.5"])
+    assert args.catheter_length_mm == 800.5
+
+
 def _view_sensor_args(*extra: str):
     return build_parser().parse_args(["--workflow", "example", *extra])
 

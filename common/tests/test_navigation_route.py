@@ -10,6 +10,8 @@ still looking reasonable.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -18,6 +20,7 @@ from i4h_common.navigation_route import (
     ROUTE_SPACING_MM,
     NavigationRoute,
     goal_columns,
+    load_route_override,
     project_to_route,
 )
 
@@ -32,6 +35,42 @@ def straight_route(length_m: float = 1.0, samples: int = 11) -> NavigationRoute:
 def test_the_route_spacing_is_owned_here() -> None:
     """The Scene imports this; a literal in either place is how the two drift apart."""
     assert pytest.approx(7.5) == ROUTE_SPACING_MM
+
+
+def test_route_override_honors_the_exported_entry_and_goal(tmp_path, monkeypatch):
+    from i4h_common.patient_twin import PatientTwin
+
+    metadata = tmp_path / "route.yaml"
+    metadata.write_text("start_index: 0\n")
+    scan = tmp_path / "volume.npy"
+    centerline = SimpleNamespace(
+        points_mm=np.array([[0, 0, 30], [0, 0, 0], [0, 0, -30]], dtype=float),
+        edges=np.array([[0, 1], [1, 2]]),
+        radii_mm=np.full(3, 4.0),
+    )
+    full = SimpleNamespace(
+        patient_id="patient",
+        artifacts={"hu_volume": scan},
+        world_from_patient_m=np.eye(4),
+        centerline=lambda: centerline,
+    )
+    exported = SimpleNamespace(
+        patient_id="patient",
+        artifacts={"hu_volume": scan, "navigation_route": metadata},
+        world_from_patient_m=np.eye(4),
+        centerline=lambda: centerline,
+        patient_mm_to_world=lambda points: points / 1000.0,
+    )
+    monkeypatch.setattr(PatientTwin, "load", lambda _: exported)
+
+    route = load_route_override(full, tmp_path / "patient_twin.yaml")
+    np.testing.assert_allclose(route.path_world_m[0], [0, 0, 0.03])
+    np.testing.assert_allclose(route.target_world_m, [0, 0, -0.03])
+    np.testing.assert_allclose(route.lumen_radii_m, 0.004)
+
+    exported.artifacts["hu_volume"] = tmp_path / "other_scan.npy"
+    with pytest.raises(ValueError, match="share the same scan"):
+        load_route_override(full, tmp_path / "patient_twin.yaml")
 
 
 def test_arc_and_lateral_are_independent() -> None:

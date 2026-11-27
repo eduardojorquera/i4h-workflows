@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import math
-import os
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
@@ -17,7 +16,11 @@ from isaaclab.managers.action_manager import ActionTerm, ActionTermCfg
 from isaaclab.utils.configclass import configclass
 
 from i4h_arena.medical.catheter_drive import RouteRailedIntroducer
-from i4h_arena.medical.centerline import ordered_centerline_lumen
+from i4h_arena.medical.catheter_initialization import (
+    catheter_shaft_lengths_m,
+    insertion_allowance_m,
+    route_initial_catheter_length_m,
+)
 from i4h_arena.medical.newton_catheter_physics import (
     DEFAULT_NUM_SEGMENTS,
     CatheterRodHandle,
@@ -30,72 +33,8 @@ from i4h_arena.medical.newton_catheter_physics import (
 )
 from i4h_arena.medical.patient_twin import PatientTwin
 from i4h_arena.medical.xpbd_catheter import XpbdCatheterAsset, XpbdCatheterAssetCfg
-from i4h_common.navigation_route import ROUTE_SPACING_MM
+from i4h_common.navigation_route import load_route_override, navigation_route_for_twin
 from i4h_common.types import JointState
-
-#: Route left ahead of the tip at reset, which is the navigation an episode is
-#: actually about.
-#:
-#: This is bounded by the step cap rather than by anatomy. The scene is
-#: validated to 600 steps, which is twenty seconds at 30 Hz, and the insertion
-#: slider defaults to 9 mm/s because faster sustained feed drives the shaft
-#: into the wall. Twenty seconds at 9 mm/s is 180 mm, so nothing longer than
-#: that can be navigated within one episode whatever the operator does. The
-#: default keeps a third of the budget back for the steering, pausing and
-#: correcting that the insertion arithmetic ignores.
-DEFAULT_INSERTION_ALLOWANCE_M = 0.12
-INSERTION_ALLOWANCE_ENV_VAR = "I4H_CATHETER_INSERTION_ALLOWANCE_MM"
-
-
-def insertion_allowance_m() -> float:
-    """Read the remaining route length requested for patient-twin reset."""
-    raw = os.environ.get(INSERTION_ALLOWANCE_ENV_VAR)
-    if raw is None:
-        return DEFAULT_INSERTION_ALLOWANCE_M
-    try:
-        millimetres = float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{INSERTION_ALLOWANCE_ENV_VAR} must be a positive finite number") from exc
-    if not math.isfinite(millimetres) or millimetres <= 0.0:
-        raise ValueError(f"{INSERTION_ALLOWANCE_ENV_VAR} must be a positive finite number")
-    return millimetres / 1000.0
-
-
-def route_initial_catheter_length_m(
-    route_length_m: float,
-    *,
-    allowance_m: float = DEFAULT_INSERTION_ALLOWANCE_M,
-) -> float:
-    """Seeded shaft length that leaves ``allowance_m`` of route ahead of the tip.
-
-    The shaft is inextensible, so advancing the tip by one millimetre of arc
-    costs one millimetre at the root: the route left unseeded *is* the
-    insertion the episode has to perform. Sizing the shaft from the route makes
-    that quantity the thing being chosen, instead of a residue of how the seed
-    length and the route happen to compare.
-
-    The rule this replaced took 65% of the CT volume's width, matching the
-    reference viewport's initialization. Nothing in that ties it to the vessel
-    being navigated, and on ``s0011`` it produced a 303 mm shaft for a 646 mm
-    route, leaving 343 mm to insert where the cap affords 180 mm. Arrival was
-    unreachable on arithmetic alone, before any question of whether the
-    operator steered well, so every episode recorded a failure and the goal's
-    hold condition had never once been exercised.
-
-    A short route is returned nearly whole rather than clamped to a negative
-    length; the tip then starts essentially at the entry and the allowance is
-    whatever the route affords.
-    """
-    route_length_m = float(route_length_m)
-    if not np.isfinite(route_length_m) or route_length_m <= 0.0:
-        raise ValueError(f"route_length_m must be positive and finite, got {route_length_m}")
-    allowance_m = float(allowance_m)
-    if not np.isfinite(allowance_m) or allowance_m <= 0.0:
-        raise ValueError(f"allowance_m must be positive and finite, got {allowance_m}")
-    # Leaves a tenth of a short route seeded so the shaft still has a direction
-    # to be inserted along.
-    return max(0.1 * route_length_m, route_length_m - allowance_m)
-
 
 class CatheterVelocityAction(ActionTerm):
     """Proximal insertion velocity, axial rotation rate, and tip bend rate in SI units.
@@ -392,11 +331,18 @@ class CatheterEmbodiment:
     tags: ClassVar[list[str]] = ["embodiment", "medical", "catheter"]
 
     def __init__(
-        self, patient_twin_manifest: str | None = None, *, external_guide: bool = False
+        self,
+        patient_twin_manifest: str | None = None,
+        *,
+        external_guide: bool = False,
+        navigation_route_manifest: str | None = None,
+        catheter_length_m: float | None = None,
     ) -> None:
-        if external_guide and patient_twin_manifest is None:
-            raise ValueError("The guide rail requires a patient twin.")
+        if (external_guide or navigation_route_manifest or catheter_length_m is not None) and patient_twin_manifest is None:
+            raise ValueError("A guide rail, explicit route or explicit catheter length requires a patient twin.")
         self._external_guide = external_guide
+        self._catheter_length_m = catheter_length_m
+        self._navigation_route_manifest = navigation_route_manifest
         self.scene_config = _CatheterSceneCfg()
         self.action_config = _ActionsCfg()
         # Rod geometry belongs to the physics spec now that Newton's manager
@@ -415,39 +361,25 @@ class CatheterEmbodiment:
 
     def _align_to_patient_centerline(self, twin: PatientTwin) -> None:
         self.action_config.carm_orbit.isocenter_world_m = tuple(float(value) for value in twin.isocenter_world_m)
-        centerline = twin.centerline()
-        if centerline is None:
-            if self._external_guide:
-                raise ValueError("The guide rail requires a patient twin with a centerline.")
+        if not {"centerline_points", "centerline_edges"} <= twin.artifacts.keys():
+            if self._external_guide or self._navigation_route_manifest or self._catheter_length_m is not None:
+                raise ValueError("A guide rail, explicit route or explicit catheter length requires a centerline.")
             return
-        # Spacing comes from i4h_common rather than a literal here because
-        # dataset conversion resamples the same centerline to label the goal
-        # columns. Two different spacings produce two plausible routes and two
-        # sets of arc figures that mean different things, with nothing raising.
-        path_patient_mm, lumen_radii_mm = ordered_centerline_lumen(
-            centerline.points_mm,
-            centerline.edges,
-            target_spacing_mm=ROUTE_SPACING_MM,
-            radii_mm=centerline.radii_mm,
-        )
-        path_world_m = twin.patient_mm_to_world(path_patient_mm)
-        path_segments = np.linalg.norm(np.diff(path_world_m, axis=0), axis=1)
-        path_length = float(np.sum(path_segments))
+        if self._navigation_route_manifest:
+            route = load_route_override(twin, self._navigation_route_manifest)
+            self.rod_spec.use_navigation_inlet = True
+        else:
+            route = navigation_route_for_twin(twin)
+        path_world_m = route.path_world_m
+        path_length = route.total_length_m
         allowance_m = insertion_allowance_m()
-        length = route_initial_catheter_length_m(path_length, allowance_m=allowance_m)
+        length, external_length = catheter_shaft_lengths_m(
+            path_length, allowance_m, external_guide=self._external_guide, requested_length_m=self._catheter_length_m
+        )
         start = path_world_m[0]
         direction = path_world_m[1] - path_world_m[0]
         direction /= np.linalg.norm(direction)
 
-        external_length = 0.0
-        if self._external_guide:
-            total_length = route_initial_catheter_length_m(path_length)
-            external_length = total_length - length
-            if external_length < 0.0:
-                raise ValueError(
-                    f"The guide rail requires an insertion allowance of at least {DEFAULT_INSERTION_ALLOWANCE_M * 1000:g} mm."
-                )
-            length = total_length
         self.rod_spec.external_guide_length_m = external_length
         origin = tuple(float(value) for value in start - external_length * direction)
         track_direction = tuple(float(value) for value in direction)
@@ -462,7 +394,11 @@ class CatheterEmbodiment:
         # was holding still. Refining removed those jumps outright. The count
         # stays overridable because the step cost is real and the bend
         # stiffness has to be compensated alongside it.
-        self.rod_spec.num_segments = segment_count_override() or DEFAULT_NUM_SEGMENTS
+        num_segments = DEFAULT_NUM_SEGMENTS
+        if self._catheter_length_m is not None:
+            baseline_length = route_initial_catheter_length_m(path_length)
+            num_segments = max(num_segments, math.ceil(num_segments * length / baseline_length))
+        self.rod_spec.num_segments = segment_count_override() or num_segments
         # The centerline seeds the rod's initial shape so the catheter starts
         # inside the lumen. It is no longer resampled every step; containment
         # against the deformable wall is what keeps it there.
@@ -521,8 +457,8 @@ class CatheterEmbodiment:
         # path because "on the centerline" is not a testable claim without a
         # tolerance: a prescribed particle exempt from wall contact can sit
         # centimetres outside the lumen and nothing in the path alone objects.
-        if lumen_radii_mm is not None:
-            self.rod_spec.lumen_radii_m = tuple(float(value) / 1000.0 for value in lumen_radii_mm)
+        if route.lumen_radii_m is not None:
+            self.rod_spec.lumen_radii_m = tuple(float(value) for value in route.lumen_radii_m)
         self.rod_spec.__post_init__()
         # The rod is seeded over the first ``length_m`` of the path, so its tip
         # starts short of the far end and insertion has to cover the remainder.

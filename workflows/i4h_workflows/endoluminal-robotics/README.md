@@ -69,7 +69,9 @@ The terminal and run log show completed steps and straight-line tip-to-target
 distance in millimetres every 60 steps.
 
 Open `playback.html` in a browser. Play or scrub through the recorded rod, drag to
-rotate the view, and adjust playback speed. The browser draws the reference
+rotate the view, and adjust playback speed. Scroll over the vessel view or use
+**Zoom in** and **Zoom out**. **Fit view** restores the original framing.
+The browser draws the reference
 lumen around the recorded catheter positions. Simulation still uses Newton and
 requires the Isaac Sim GPU runtime.
 
@@ -123,6 +125,61 @@ behind the access point. The rail constrains lateral motion behind the inlet
 and permits axial feed. It omits sheath friction. The full shaft is part of
 the recording. Add `--no-cameras` for a faster vessel-only recording.
 The default is 600 steps. Use `--episode-steps` to extend a headless forward run.
+
+### Use a planned entry and target in the full vessel tree
+
+Use the connected twin from segmentation for collision and imaging, and pass
+the exported route twin as a separate manifest. The route sets the access point,
+initial catheter placement and target. The full lumen retains non-target
+branches, so the free distal tip can enter a different branch. The rule-based
+controller continues to apply forward feed.
+
+```bash
+TWIN=patients_data/patient_twins/s0011_iliacs_to_carotids_pipeline_connected/patient_twin.yaml
+ROUTE=../hackathon-2026-uy-isaac-for-healthcare/data/iliacs_to_carotids_pipeline/routes/left-iliac-artery__right-common-carotid-artery__30.0mm/patient_twin.yaml
+RUN="runs/endoluminal_navigation/$(date +%Y%m%d_%H%M%S)"
+./run.sh endoluminal_navigation --rule-based --headless \
+  --patient-twin "$TWIN" --navigation-route "$ROUTE" --run-dir "$RUN" \
+  --episode-steps 1800 --record forward.hdf5 --record-failures
+
+arena/.venv/bin/python scripts/catheter_playback.py "$RUN/forward.hdf5" \
+  --patient-twin "$TWIN" --output "$RUN/playback.html"
+```
+
+For the same s0011 inputs, run and export playback with one command:
+
+```bash
+./scripts/run_catheter_route.sh carotid-forward-01
+```
+
+This writes `forward.hdf5` and `playback.html` under
+`runs/endoluminal_navigation/carotid-forward-01/` and opens playback on a
+desktop session. For a remote run, use `--no-open`. Pass `--help` to see the
+input, camera and step-limit options.
+
+The default seed leaves 120 mm to the goal. Pass
+`--insertion-allowance-mm 462` to start farther upstream. Set
+`I4H_CATHETER_GUIDE_RAIL=1` to retain the default total shaft length, or use
+`--catheter-length-mm` to choose a total length.
+
+To choose a total shaft length independently of the initial tip position:
+
+```bash
+./scripts/run_catheter_route.sh carotid-long-01 \
+  --insertion-allowance-mm 462 --catheter-length-mm 800
+```
+
+Any shaft beyond the initially inserted length starts on the external guide
+rail. This option enables the rail when needed. A longer shaft increases the
+default segment count to maintain contact resolution. The requested shaft
+must be at least as long as the part already inside the vessel.
+
+For a moving fluoroscopy view, add `--carm-sweep-deg-s 12` to
+`run_catheter_route.sh`. This sweeps between AP and lateral at 12 degrees
+per simulated second. Use 0 to keep the C-arm fixed.
+
+Use the full connected twin for playback as well. The recording supplies the
+planned inlet and target, and the full twin supplies the displayed branches.
 
 ### Patient CT
 

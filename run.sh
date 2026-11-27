@@ -20,6 +20,8 @@
 # Common options:
 #   --episodes N          successful episodes requested
 #   --attempts N          retries allowed per requested episode
+#   --navigation-route PATH   use an exported catheter route with the full patient twin
+#   --catheter-length-mm MM    set the total shaft length and place extra shaft on the guide rail
 #   --episode-steps N     override episode cap; headless catheter forward runs can raise it
 #   --record [PATH]       write HDF5 episodes; default RUN_DIR/demos.hdf5
 #   --record-failures     retain failed attempts too
@@ -90,6 +92,7 @@ RUN_DIR_REQUESTED=0
 RECORD=""
 RECORD_REQUESTED=0
 PATIENT_TWIN=""
+NAVIGATION_ROUTE=""
 CHECKPOINT=""
 POLICY_ENDPOINT=""
 ARENA_ARGS=()
@@ -140,6 +143,10 @@ while [ $# -gt 0 ]; do
       PATIENT_TWIN="$(caller_path "$2")"; shift 2 ;;
     --patient-twin=*)
       PATIENT_TWIN="$(caller_path "${1#*=}")"; shift ;;
+    --navigation-route)
+      NAVIGATION_ROUTE="$(caller_path "$2")"; shift 2 ;;
+    --navigation-route=*)
+      NAVIGATION_ROUTE="$(caller_path "${1#*=}")"; shift ;;
     --checkpoint)
       CHECKPOINT="$2"
       # A local path is relative to the developer's invocation directory, not
@@ -206,10 +213,15 @@ if [ -n "$PATIENT_TWIN" ]; then
   echo "==> patient twin $PATIENT_TWIN"
 fi
 
+if [ -n "$NAVIGATION_ROUTE" ]; then
+  ARENA_ARGS+=(--navigation-route "$NAVIGATION_ROUTE")
+  echo "==> navigation route $NAVIGATION_ROUTE"
+fi
+
 RUN_METADATA="$RUN_DIR/run.json"
 RUN_LOG="$RUN_DIR/i4h_arena.log"
 export I4H_RUN_METADATA="$RUN_METADATA"
-light python - "$RUN_METADATA" "$WORKFLOW" "$MODE" "$RUN_DIR" "$RECORD" "$PATIENT_TWIN" "$CALLER_CWD" "$ROOT/run.sh" <<'PY'
+light python - "$RUN_METADATA" "$WORKFLOW" "$MODE" "$RUN_DIR" "$RECORD" "$PATIENT_TWIN" "$NAVIGATION_ROUTE" "$CALLER_CWD" "$ROOT/run.sh" <<'PY'
 from datetime import UTC, datetime
 import json
 from pathlib import Path
@@ -217,7 +229,7 @@ import sys
 
 from i4h_common.run_overrides import environment_overrides
 
-metadata, workflow, mode, run_dir, recording, patient_twin, caller_cwd, launcher = sys.argv[1:]
+metadata, workflow, mode, run_dir, recording, patient_twin, navigation_route, caller_cwd, launcher = sys.argv[1:]
 Path(metadata).write_text(
     json.dumps(
         {
@@ -227,6 +239,7 @@ Path(metadata).write_text(
             "run_dir": run_dir,
             "recording": recording or None,
             "patient_twin": patient_twin or None,
+            "navigation_route": navigation_route or None,
             "caller_cwd": caller_cwd,
             "launcher": launcher,
             # What this shell changed about the run. The arrival tolerance in

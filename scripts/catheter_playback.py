@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 
 from i4h_arena.medical.vessel_deformation import length_scale_from_affine
-from i4h_common.navigation_route import ROUTE_SPACING_MM, ordered_centerline_lumen
+from i4h_common.navigation_route import navigation_route_for_twin
 from i4h_common.patient_twin import PatientTwin
 
 PAGE = """<!doctype html>
@@ -38,14 +38,22 @@ figcaption { margin: .4rem 0 }
 #fluoroscopy-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
 #vessel-view { width: 100%; height: min(68vh, 620px); display: block; background: #172530;
          border-radius: 8px; touch-action: none; cursor: grab }
+.zoom-controls { display: flex; gap: .5rem; margin-top: .5rem }
 .controls { display: flex; align-items: center; gap: .75rem; margin-top: 1rem }
 input[type=range] { flex: 1; min-width: 3rem }
 .options { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .75rem }
 </style>
 <h1>Catheter playback</h1>
-<p>Drag to rotate the vessel view. The red marker is the catheter tip and amber marks the goal.</p>
+<p>Drag to rotate the vessel view and scroll to zoom. The red marker is the catheter tip and amber marks the goal.</p>
 <div class="views">
+<section aria-label="Vessel view">
 <canvas id="vessel-view" aria-label="Recorded catheter trajectory in the reference vessel geometry"></canvas>
+<div class="zoom-controls" role="group" aria-label="Vessel view zoom">
+<button id="vessel-zoom-in" type="button">Zoom in</button>
+<button id="vessel-zoom-out" type="button">Zoom out</button>
+<button id="vessel-zoom-fit" type="button">Fit view</button>
+</div>
+</section>
 <figure id="fluoroscopy" hidden>
 <figcaption>Fluoroscopy</figcaption>
 <div class="detector">
@@ -71,6 +79,9 @@ input[type=range] { flex: 1; min-width: 3rem }
 const { vessels, edges, radii, frames, goal, fps, fluoroscopy, inlet } = __PLAYBACK_DATA__;
 const canvas = document.querySelector("#vessel-view");
 const ctx = canvas.getContext("2d");
+const zoomIn = document.querySelector("#vessel-zoom-in");
+const zoomOut = document.querySelector("#vessel-zoom-out");
+const zoomFit = document.querySelector("#vessel-zoom-fit");
 const play = document.querySelector("#play");
 const frame = document.querySelector("#frame");
 const time = document.querySelector("#time");
@@ -105,6 +116,21 @@ for (const points of [vessels, ...frames]) {
 const center = min.map((v, i) => (v + max[i]) / 2);
 const extent = Math.hypot(...max.map((v, i) => v - min[i])) || 1;
 let yaw = 0.55, pitch = 0.35, cursor = 0, last = null, animation = null;
+
+const maxZoom = 12;
+let vesselZoom = 1;
+let zoomOffsetX = 0, zoomOffsetY = 0;
+
+function zoomVessel(requested, x = 0, y = 0) {
+  const nextZoom = Math.max(1, Math.min(maxZoom, requested));
+  const ratio = nextZoom / vesselZoom;
+  zoomOffsetX = nextZoom === 1 ? 0 : x + (zoomOffsetX - x) * ratio;
+  zoomOffsetY = nextZoom === 1 ? 0 : y + (zoomOffsetY - y) * ratio;
+  vesselZoom = nextZoom;
+  zoomIn.disabled = vesselZoom >= maxZoom;
+  zoomOut.disabled = zoomFit.disabled = vesselZoom <= 1;
+  draw();
+}
 
 function inletDistance(point) {
   return point.reduce((sum, value, axis) => sum + (value - inlet.origin[axis]) * inlet.inward[axis], 0);
@@ -199,13 +225,13 @@ function draw() {
   canvas.width = Math.round(width * dpr);
   canvas.height = Math.round(height * dpr);
   ctx.scale(dpr, dpr);
-  const scale = 0.88 * Math.min(width, height) / extent;
+  const scale = vesselZoom * 0.88 * Math.min(width, height) / extent;
   const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
   const cosP = Math.cos(pitch), sinP = Math.sin(pitch);
   function project(point) {
     const [x, y, z] = point.map((v, i) => v - center[i]);
-    return [width / 2 + scale * (x * cosY - y * sinY),
-            height / 2 - scale * (z * cosP + (x * sinY + y * cosY) * sinP)];
+    return [width / 2 + zoomOffsetX + scale * (x * cosY - y * sinY),
+            height / 2 + zoomOffsetY - scale * (z * cosP + (x * sinY + y * cosY) * sinP)];
   }
   function dot(point, color, radius) {
     const [x, y] = project(point);
@@ -265,6 +291,19 @@ play.onclick = () => {
 };
 railColors.onchange = tracking.onchange = centerlines.onchange = draw;
 frame.oninput = () => { cursor = Number(frame.value); last = null; draw(); };
+zoomIn.onclick = () => zoomVessel(vesselZoom * 1.25);
+zoomOut.onclick = () => zoomVessel(vesselZoom / 1.25);
+zoomFit.onclick = () => zoomVessel(1);
+zoomOut.disabled = zoomFit.disabled = true;
+canvas.addEventListener("wheel", (event) => {
+  if (event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  const bounds = canvas.getBoundingClientRect();
+  const x = event.clientX - bounds.left - bounds.width / 2;
+  const y = event.clientY - bounds.top - bounds.height / 2;
+  const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1);
+  zoomVessel(vesselZoom * Math.exp(-delta / 500), x, y);
+}, { passive: false });
 canvas.onpointerdown = (event) => canvas.setPointerCapture(event.pointerId);
 canvas.onpointermove = (event) => {
   if (!canvas.hasPointerCapture(event.pointerId)) return;
@@ -332,6 +371,8 @@ def export_playback(recording: Path, manifest: Path, output: Path, episode: int)
             raise ValueError("The recording contains non-finite catheter positions.")
         target = demo.get("diagnostics/target_world_m")
         goal = None if target is None else target[-1].tolist()
+        inlet = demo.get("diagnostics/navigation_inlet_world_m")
+        inlet_world_m = None if inlet is None else inlet[-1]
         camera = demo.get("obs/fluoroscopy")
         fluoroscopy = None if camera is None else encode_fluoroscopy(camera, len(frames))
         if fluoroscopy is not None:
@@ -342,8 +383,8 @@ def export_playback(recording: Path, manifest: Path, output: Path, episode: int)
 
     # Use the same world transform for vessel coordinates and lumen radii.
     radius_scale = length_scale_from_affine(twin.world_from_patient_m) * 0.001
-    route_mm, _ = ordered_centerline_lumen(centerline.points_mm, centerline.edges, target_spacing_mm=ROUTE_SPACING_MM)
-    inlet_world_m = twin.patient_mm_to_world(route_mm[:2])
+    if inlet_world_m is None:
+        inlet_world_m = navigation_route_for_twin(twin).path_world_m[:2]
     inward = inlet_world_m[1] - inlet_world_m[0]
     data = {
         "vessels": twin.patient_mm_to_world(centerline.points_mm).round(6).tolist(),

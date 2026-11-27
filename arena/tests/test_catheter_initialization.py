@@ -9,6 +9,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from i4h_arena.medical.catheter_initialization import (
+    catheter_shaft_lengths_m,
     initialize_rod_state,
     publish_reset_state,
     rod_frames_along_polyline,
@@ -272,6 +273,29 @@ def test_the_tip_taper_reaches_the_buffers_the_solve_reads(rod_factory, envs):
         # And it is the distal end of each rod that softened, not the proximal.
         per_rod = stiffness[:, 0].reshape(rods, edges)
         assert (per_rod[:, -1] < per_rod[:, 0]).all()
+
+
+def test_requested_shaft_length_leaves_the_seeded_tip_at_the_same_place():
+    route = ((0.0, 0.0, 0.0), (0.6, 0.0, 0.0))
+    poses = []
+    for requested in (None, 0.8):
+        total, outside = catheter_shaft_lengths_m(0.6, 0.46, requested_length_m=requested)
+        spec = CatheterRodSpec(
+            origin_world_m=(-outside, 0.0, 0.0),
+            length_m=total,
+            initial_path_world_m=route,
+            external_guide_length_m=outside,
+        )
+        poses.append(spec.initial_positions())
+    np.testing.assert_allclose(poses[0][-1], [0.14, 0, 0], atol=1e-7)
+    np.testing.assert_allclose(poses[1][-1], poses[0][-1], atol=1e-7)
+    assert poses[1][0, 0] == pytest.approx(-0.66)
+
+
+def test_requested_shaft_length_must_cover_the_inserted_section():
+    with pytest.raises(ValueError, match="must cover the 140.000 mm already inside"):
+        catheter_shaft_lengths_m(0.6, 0.46, requested_length_m=0.1)
+    assert catheter_shaft_lengths_m(0.6, 0.46, requested_length_m=0.14) == pytest.approx((0.14, 0.0))
 
 
 def test_external_guide_keeps_the_full_length_and_anatomical_route():

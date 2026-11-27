@@ -172,6 +172,7 @@ def ordered_centerline_lumen(
     target_spacing_mm: float,
     radii_mm: np.ndarray | None = None,
     smoothing_mm: float = CENTERLINE_SMOOTHING_MM,
+    start_index: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None]:
     """The vessel path and how wide the vessel is at each sample along it.
 
@@ -182,6 +183,7 @@ def ordered_centerline_lumen(
     outside a vessel with no one to object.
 
     Args:
+        start_index: Explicit entry endpoint. Defaults to the lowest endpoint.
         smoothing_mm: Arc length to smooth the path over, in millimetres. See
             :data:`CENTERLINE_SMOOTHING_MM` for why the default is not zero.
             Pass ``0.0`` for the raw skeleton.
@@ -194,8 +196,9 @@ def ordered_centerline_lumen(
     """
     points = np.asarray(points_mm, dtype=np.float64)
     edge_array = np.asarray(edges, dtype=np.int64)
-    if points.ndim != 2 or points.shape[0] < 4 or points.shape[1] != 3:
-        raise ValueError("centerline points must have shape (N, 3) with N >= 4")
+    min_points = 4 if start_index is None else 2
+    if points.ndim != 2 or points.shape[0] < min_points or points.shape[1] != 3:
+        raise ValueError(f"centerline points must have shape (N, 3) with N >= {min_points}")
     if edge_array.ndim != 2 or edge_array.shape[0] < 1 or edge_array.shape[1] != 2:
         raise ValueError("centerline edges must have shape (M, 2)")
     if np.any(edge_array < 0) or np.any(edge_array >= points.shape[0]):
@@ -224,7 +227,12 @@ def ordered_centerline_lumen(
         degree[second] += 1
 
     endpoints = np.flatnonzero(degree == 1)
-    start = int(endpoints[np.argmin(points[endpoints, 2])]) if endpoints.size else int(np.argmin(points[:, 2]))
+    if start_index is None:
+        start = int(endpoints[np.argmin(points[endpoints, 2])]) if endpoints.size else int(np.argmin(points[:, 2]))
+    else:
+        if start_index not in endpoints:
+            raise ValueError(f"explicit start index {start_index} must be a centerline endpoint")
+        start = start_index
     distance = np.full(points.shape[0], np.inf, dtype=np.float64)
     previous = np.full(points.shape[0], -1, dtype=np.int64)
     distance[start] = 0.0

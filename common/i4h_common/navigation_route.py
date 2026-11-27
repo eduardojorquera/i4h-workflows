@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 from i4h_common.centerline import ordered_centerline_lumen
 from i4h_common.patient_twin import PatientTwin
@@ -88,7 +89,11 @@ def resolve_navigation_route(twin_manifest: str | Path) -> NavigationRoute:
             nothing to fall back on, and a twin without a centerline cannot
             have produced a catheter recording in the first place.
     """
-    twin = PatientTwin.load(twin_manifest)
+    return navigation_route_for_twin(PatientTwin.load(twin_manifest))
+
+
+def navigation_route_for_twin(twin: PatientTwin) -> NavigationRoute:
+    """Resolve the anatomy's default route or the entry authored by a route export."""
     centerline = twin.centerline()
     if centerline is None:
         raise KeyError(
@@ -96,11 +101,18 @@ def resolve_navigation_route(twin_manifest: str | Path) -> NavigationRoute:
             "A catheter recording cannot have come from it."
         )
 
+    start_index = None
+    if metadata_path := twin.artifacts.get("navigation_route"):
+        metadata = yaml.safe_load(metadata_path.read_text())
+        if not isinstance(metadata, dict) or type(metadata.get("start_index")) is not int:
+            raise ValueError(f"{metadata_path}: navigation route requires an integer start_index")
+        start_index = metadata["start_index"]
     path_patient_mm, lumen_radii_mm = ordered_centerline_lumen(
         centerline.points_mm,
         centerline.edges,
         target_spacing_mm=ROUTE_SPACING_MM,
         radii_mm=centerline.radii_mm,
+        start_index=start_index,
     )
     path_world_m = np.asarray(twin.patient_mm_to_world(path_patient_mm), dtype=np.float64)
     return NavigationRoute(
@@ -108,6 +120,25 @@ def resolve_navigation_route(twin_manifest: str | Path) -> NavigationRoute:
         lumen_radii_m=None if lumen_radii_mm is None else np.asarray(lumen_radii_mm, dtype=np.float64) / 1000.0,
         target_world_m=path_world_m[-1].copy(),
     )
+
+
+def load_route_override(twin: PatientTwin, route_manifest: str | Path) -> NavigationRoute:
+    """Load an exported route in the frame of the full collision and imaging twin."""
+    route_twin = PatientTwin.load(route_manifest)
+    if "navigation_route" not in route_twin.artifacts:
+        raise ValueError(f"{route_manifest}: expected an exported route twin with a navigation_route artifact")
+    if (
+        route_twin.patient_id != twin.patient_id
+        or route_twin.artifacts["hu_volume"] != twin.artifacts["hu_volume"]
+        or not np.allclose(route_twin.world_from_patient_m, twin.world_from_patient_m, rtol=0, atol=1e-8)
+    ):
+        raise ValueError("The navigation route and full patient twin must share the same scan and world placement.")
+    if twin.centerline() is None:
+        raise ValueError("The full patient twin needs a centerline for vessel collision.")
+    route = navigation_route_for_twin(route_twin)
+    if route.lumen_radii_m is None:
+        raise ValueError("The exported navigation route needs lumen radii.")
+    return route
 
 
 def project_to_route(path_world_m: np.ndarray, points_world_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -185,6 +216,8 @@ __all__ = [
     "ROUTE_SPACING_MM",
     "NavigationRoute",
     "goal_columns",
+    "load_route_override",
+    "navigation_route_for_twin",
     "project_to_route",
     "resolve_navigation_route",
 ]
