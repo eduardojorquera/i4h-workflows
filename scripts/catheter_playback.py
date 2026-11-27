@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 
 from i4h_arena.medical.vessel_deformation import length_scale_from_affine
-from i4h_common.navigation_route import navigation_route_for_twin
+from i4h_common.navigation_route import FOLLOWER_MODES, navigation_route_for_twin
 from i4h_common.patient_twin import PatientTwin
 
 PAGE = """<!doctype html>
@@ -41,6 +41,9 @@ figcaption { margin: .4rem 0 }
 .zoom-controls { display: flex; gap: .5rem; margin-top: .5rem }
 .controls { display: flex; align-items: center; gap: .75rem; margin-top: 1rem }
 input[type=range] { flex: 1; min-width: 3rem }
+.follower { margin-top: .75rem; padding: .65rem .8rem; border-radius: 8px; background: #172530 }
+.follower strong { color: #ffc15e }
+.follower output { margin-left: .75rem; font-variant-numeric: tabular-nums }
 .options { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .75rem }
 </style>
 <h1>Catheter playback</h1>
@@ -70,13 +73,19 @@ input[type=range] { flex: 1; min-width: 3rem }
 <option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option>
 </select></label>
 </div>
+<div id="follower" class="follower" hidden>
+<strong>Follower</strong><output id="follower-state" aria-live="off"></output>
+</div>
 <div class="options">
 <label><input id="rail-colors" type="checkbox"> Black shaft outside the inlet</label>
 <label id="tracking-option" hidden><input id="tracking" type="checkbox"> Fluoroscopy catheter tracking</label>
 <label id="centerlines-option" hidden><input id="centerlines" type="checkbox"> Fluoroscopy centerlines</label>
 </div>
 <script>
-const { vessels, edges, radii, frames, goal, fps, fluoroscopy, inlet } = __PLAYBACK_DATA__;
+const { vessels, edges, radii, frames, goal, fps, fluoroscopy, inlet, follower } = __PLAYBACK_DATA__;
+const followerPanel = document.querySelector("#follower");
+const followerState = document.querySelector("#follower-state");
+followerPanel.hidden = !follower;
 const canvas = document.querySelector("#vessel-view");
 const ctx = canvas.getContext("2d");
 const zoomIn = document.querySelector("#vessel-zoom-in");
@@ -263,6 +272,19 @@ function draw() {
     }
     drawDetectorOverlay(index);
   }
+  if (follower) {
+    const state = follower[index];
+    if (state) {
+      const labels = [state.mode];
+      if (state.attempt !== null) labels.push("Recovery attempts " + state.attempt);
+      if (state.arc_m !== null) labels.push("Route " + (state.arc_m * 1000).toFixed(1) + " mm");
+      if (state.lateral_m !== null) labels.push("Lateral " + (state.lateral_m * 1000).toFixed(1) + " mm");
+      if (state.distance_m !== null) labels.push("Target " + (state.distance_m * 1000).toFixed(1) + " mm");
+      followerState.textContent = labels.join(" · ");
+    } else {
+      followerState.textContent = "State unavailable for this frame";
+    }
+  }
   frame.value = index;
   time.value = ((index + 1) / fps).toFixed(2) + " s";
 }
@@ -354,6 +376,37 @@ def read_projection(dataset: h5py.Dataset, frame_count: int, point_count: int) -
     return values.astype(np.float64).round(4).tolist()
 
 
+def read_follower(demo: h5py.Group, frame_count: int) -> list | None:
+    """Read follower telemetry in action order, retaining missing-frame rows."""
+    if "diagnostics/follower_mode" not in demo:
+        return None
+
+    def column(name: str) -> list[float | None]:
+        dataset = demo.get(f"diagnostics/{name}")
+        if dataset is None:
+            return [None] * frame_count
+        if dataset.shape != (frame_count,):
+            raise ValueError(f"Cannot sync {name} with {frame_count} catheter frames.")
+        return [float(value) if np.isfinite(value) else None for value in dataset[:]]
+
+    rows = []
+    for mode, attempt, arc, lateral, distance in zip(
+        column("follower_mode"), column("follower_attempt"), column("follower_arc_m"),
+        column("follower_lateral_m"), column("tip_target_distance_m"), strict=True,
+    ):
+        if mode is None or not mode.is_integer() or not 0 <= mode < len(FOLLOWER_MODES):
+            rows.append(None)
+            continue
+        rows.append({
+            "mode": FOLLOWER_MODES[int(mode)].replace("_", " ").capitalize(),
+            "attempt": int(attempt) if attempt is not None else None,
+            "arc_m": arc,
+            "lateral_m": lateral,
+            "distance_m": distance,
+        })
+    return rows
+
+
 def export_playback(recording: Path, manifest: Path, output: Path, episode: int) -> None:
     twin = PatientTwin.load(manifest)
     centerline = twin.centerline()
@@ -373,6 +426,7 @@ def export_playback(recording: Path, manifest: Path, output: Path, episode: int)
         goal = None if target is None else target[-1].tolist()
         inlet = demo.get("diagnostics/navigation_inlet_world_m")
         inlet_world_m = None if inlet is None else inlet[-1]
+        follower = read_follower(demo, len(frames))
         camera = demo.get("obs/fluoroscopy")
         fluoroscopy = None if camera is None else encode_fluoroscopy(camera, len(frames))
         if fluoroscopy is not None:
@@ -394,6 +448,7 @@ def export_playback(recording: Path, manifest: Path, output: Path, episode: int)
         "goal": goal,
         "inlet": {"origin": inlet_world_m[0].tolist(), "inward": inward.tolist()},
         "fluoroscopy": fluoroscopy,
+        "follower": follower,
         "fps": 30,  # Endoluminal navigation records one sample per 30 Hz control tick.
     }
     output.write_text(PAGE.replace("__PLAYBACK_DATA__", json.dumps(data, allow_nan=False)), encoding="utf-8")

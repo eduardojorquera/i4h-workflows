@@ -219,6 +219,25 @@ class XpbdCatheterAsset(SensorBase):
         # spread over the tip edges rather than as anything readable back.
         self._tip_bend_rad = angles
 
+    def tip_frame(self) -> torch.Tensor:
+        """World tip position, tangent, positive bend direction, and shaft tangent."""
+        points = self.data.positions_world_m
+        rod = require_active_handle().rod
+        if points is None or not 0 < rod.tip_num_edges < points.shape[1] - 1:
+            raise RuntimeError("Route following requires a bendable tip and a shaft segment")
+        orientations = rod.orientations.reshape(points.shape[0], -1, 4)
+        q = orientations[:, -1]
+        tangent = torch.nn.functional.normalize(points[:, -1] - points[:, -2])
+        # Positive local-X curvature turns local +Z toward local -Y.
+        axis = torch.zeros_like(tangent)
+        axis[:, 1] = -1
+        cross = 2 * torch.linalg.cross(q[:, :3], axis)
+        bend = axis + q[:, 3:] * cross + torch.linalg.cross(q[:, :3], cross)
+        bend = torch.nn.functional.normalize(bend - (bend * tangent).sum(dim=-1, keepdim=True) * tangent)
+        shaft_end = points.shape[1] - 1 - rod.tip_num_edges
+        shaft = torch.nn.functional.normalize(points[:, shaft_end] - points[:, shaft_end - 1])
+        return torch.stack((points[:, -1], tangent, bend, shaft), dim=1)
+
     def proximal_frame(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
         """The rod's proximal pose and the direction its first segment runs.
 

@@ -155,6 +155,34 @@ class EndoluminalNavigationScene(Scene):
             env_cfg.viewer = ViewerCfg(eye=tuple(eye.tolist()), lookat=tuple(center.tolist()))
         env_cfg.sim.render.enable_translucency = True
 
+    def _route_follow_observations(self, catheter: Any) -> dict[tuple[str, str], Callable[[], Any]]:
+        import numpy as np
+        import yaml
+
+        from i4h_arena.medical.navigation_goal import resolve_arrival_tolerance_m
+        from i4h_common.patient_twin import PatientTwin
+
+        route = self._embodiment.navigation_route
+        if route is None:
+            raise ValueError("Route following requires a patient twin with a navigation route")
+        junctions = np.empty((0, 3))
+        route_manifest = getattr(self.args, "navigation_route", None)
+        if route_manifest:
+            twin = PatientTwin.load(route_manifest)
+            metadata = yaml.safe_load(twin.artifacts["navigation_route"].read_text())
+            junctions = twin.patient_mm_to_world(
+                np.asarray(metadata.get("junction_points_patient_mm", []), dtype=float).reshape(-1, 3)
+            )
+        radii = route.lumen_radii_m if route.lumen_radii_m is not None else np.empty(0)
+        tolerance_m = resolve_arrival_tolerance_m()
+        return {
+            ("catheter_follow", "path"): lambda: route.path_world_m,
+            ("catheter_follow", "radii"): lambda: radii,
+            ("catheter_follow", "junctions"): lambda: junctions,
+            ("catheter_follow", "arrival_tolerance"): lambda: tolerance_m,
+            ("catheter_follow", "tip_frame"): catheter.tip_frame,
+        }
+
     def make_view(self, env: Any) -> ArenaSceneView:
         if not self._vessel_only:
             from i4h_arena.medical.fluoroscopy_sources import bind_fluoroscopy_sources
@@ -167,6 +195,11 @@ class EndoluminalNavigationScene(Scene):
 
         route = self._embodiment.rod_spec.initial_path_world_m if self._embodiment is not None else None
 
+        follow = (
+            self.name == "endoluminal_navigation"
+            and getattr(self.args, "mode", None) == "rule-based"
+            and os.environ.get("I4H_CATHETER_CONTROLLER") == "follow"
+        )
         return ArenaSceneView(
             env,
             objects=self.spec.objects,
@@ -174,6 +207,7 @@ class EndoluminalNavigationScene(Scene):
             cameras=() if self._vessel_only else self.spec.cameras,
             gripper=False,
             joint_state_providers=self._joint_state_providers(env, catheter, carm_orbit),
+            observation_providers=self._route_follow_observations(catheter) if follow else None,
             # The four commanded joints and the projection cannot tell a clean
             # run from one where the wire coiled, so a recording needs the rod's
             # own shape alongside them to be judged after the fact.

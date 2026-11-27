@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from queue import Queue
 from threading import Thread
@@ -178,7 +179,9 @@ class EpisodeRecorder:
             self._segments.append(Segment(node=node, task_id=task_id, start=start, end=len(self._actions)))
             self._open_node = None
 
-    def on_step(self, action: np.ndarray, view: Any) -> None:
+    def on_step(
+        self, action: np.ndarray, view: Any, *, task_diagnostics: Mapping[str, float] | None = None
+    ) -> None:
         # Env 0 only. The HDF5 schema is one trajectory per demo, and the engine
         # advances the frontier lock-step across the batch anyway (DESIGN.md §5),
         # so envs 1..N would be near-duplicates rather than extra demos.
@@ -186,6 +189,10 @@ class EpisodeRecorder:
         self._actions.append(np.asarray(action, dtype=np.float32)[0])
         self._states.append(np.asarray(view.joints().pos, dtype=np.float32)[0])
         diagnostics = self._frame_diagnostics(view)
+        if task_diagnostics:
+            diagnostics.update(
+                (name, np.asarray(value, dtype=np.float32)) for name, value in task_diagnostics.items()
+            )
         self._diagnostics.append(diagnostics)
         read_camera_geometry = getattr(view, "camera_diagnostics", None)
         for camera in self.cameras:

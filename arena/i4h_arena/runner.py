@@ -472,6 +472,7 @@ class SimulationRunner:
         #: Cleared by such a reset: every later frame belongs to another episode.
         recording = True
         while not engine.status.is_terminal and self.app.is_running():
+            ctx.frame_diagnostics.clear()
             engine.tick(ctx)
             if ctx.consume_scene_reset():
                 self._reset_active_scene(engine, ctx)
@@ -546,7 +547,12 @@ class SimulationRunner:
                 # A step that reset the environment leaves the next episode's
                 # images and joints behind; recording them would end every
                 # such demo on a frame from a different episode.
-                self.recorder.on_step(self._actuation.numpy(), self._view)
+                if ctx.frame_diagnostics:
+                    self.recorder.on_step(
+                        self._actuation.numpy(), self._view, task_diagnostics=ctx.frame_diagnostics
+                    )
+                else:
+                    self.recorder.on_step(self._actuation.numpy(), self._view)
             if progress_reader is not None:
                 completed_steps += 1
                 if recording and completed_steps % _EPISODE_PROGRESS_INTERVAL == 0:

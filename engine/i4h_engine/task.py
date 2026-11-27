@@ -58,6 +58,8 @@ class TickContext:
     blackboard: dict[str, Any] = field(default_factory=dict)
     #: Live operator controls owned by the runner (for example teleop speed).
     controls: dict[str, float] = field(default_factory=dict)
+    #: Numeric diagnostics for the next recorded action, for environment zero.
+    frame_diagnostics: dict[str, float] = field(default_factory=dict)
     _scene_reset_requested: bool = False
 
     @property

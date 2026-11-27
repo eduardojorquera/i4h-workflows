@@ -136,7 +136,7 @@ controller continues to apply forward feed.
 
 ```bash
 TWIN=patients_data/patient_twins/s0011_iliacs_to_carotids_pipeline_connected/patient_twin.yaml
-ROUTE=../hackathon-2026-uy-isaac-for-healthcare/data/iliacs_to_carotids_pipeline/routes/left-iliac-artery__right-common-carotid-artery__30.0mm/patient_twin.yaml
+ROUTE=../hackathon-2026-uy-isaac-for-healthcare/data/iliacs_to_carotids_pipeline/routes/left-iliac-artery__left-common-carotid-artery__endpoint/patient_twin.yaml
 RUN="runs/endoluminal_navigation/$(date +%Y%m%d_%H%M%S)"
 ./run.sh endoluminal_navigation --rule-based --headless \
   --patient-twin "$TWIN" --navigation-route "$ROUTE" --run-dir "$RUN" \
@@ -156,6 +156,13 @@ This writes `forward.hdf5` and `playback.html` under
 `runs/endoluminal_navigation/carotid-forward-01/` and opens playback on a
 desktop session. For a remote run, use `--no-open`. Pass `--help` to see the
 input, camera and step-limit options.
+
+With the hackathon repository checked out next to `i4h-workflows`, use
+the route-following controller and save its trajectory as `follow.hdf5`:
+
+```bash
+./scripts/run_catheter_route.sh carotid-follow-01 --controller follow --no-cameras --no-open
+```
 
 The default seed leaves 120 mm to the goal. Pass
 `--insertion-allowance-mm 462` to start farther upstream. Set

@@ -8,10 +8,11 @@ usage() {
   cat <<'USAGE'
 Usage: run_catheter_route.sh RUN_NAME [options]
 
-Runs the headless forward controller, records the episode and exports playback.html.
-Defaults to the connected s0011 iliac-to-carotid twin and the left iliac to
-right common carotid route at 30 mm.
+Runs a headless catheter controller, records the episode and exports playback.html.
+Defaults to the connected s0011 iliac-to-carotid twin and the route from the left
+iliac artery to the left common carotid endpoint.
 
+  --controller MODE         forward (default) or follow
   --patient-twin PATH       full connected patient twin
   --navigation-route PATH   exported route twin manifest
   --insertion-allowance-mm MM   route distance ahead of the initial tip (default: 120)
@@ -37,7 +38,8 @@ shift
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 twin="$root/patients_data/patient_twins/s0011_iliacs_to_carotids_pipeline_connected/patient_twin.yaml"
-route="$root/../hackathon-2026-uy-isaac-for-healthcare/data/iliacs_to_carotids_pipeline/routes/left-iliac-artery__right-common-carotid-artery__30.0mm/patient_twin.yaml"
+route="$root/../hackathon-2026-uy-isaac-for-healthcare/data/iliacs_to_carotids_pipeline/routes/left-iliac-artery__left-common-carotid-artery__endpoint/patient_twin.yaml"
+controller=forward
 steps=1000
 fluoro_device=auto
 camera_args=()
@@ -45,7 +47,7 @@ catheter_args=()
 open_browser=true
 while (( $# )); do
   case "$1" in
-    --patient-twin|--navigation-route|--insertion-allowance-mm|--catheter-length-mm|--episode-steps|--carm-sweep-deg-s|--fluoro-device)
+    --controller|--patient-twin|--navigation-route|--insertion-allowance-mm|--catheter-length-mm|--episode-steps|--carm-sweep-deg-s|--fluoro-device)
       if (( $# < 2 )) || [[ -z $2 || $2 == --* ]]; then
         echo "$1 requires a value" >&2
         exit 2
@@ -53,6 +55,7 @@ while (( $# )); do
       ;;
   esac
   case "$1" in
+    --controller) controller=$2; shift 2 ;;
     --patient-twin) twin=$2; shift 2 ;;
     --navigation-route) route=$2; shift 2 ;;
     --insertion-allowance-mm) export I4H_CATHETER_INSERTION_ALLOWANCE_MM="$2"; shift 2 ;;
@@ -84,6 +87,20 @@ if [[ ! -x "$python" ]]; then
   echo "The Arena Python environment is missing. Run ./setup.sh in $root." >&2
   exit 1
 fi
+case "$controller" in
+  forward) ;;
+  follow)
+    controller_src="$root/../hackathon-2026-uy-isaac-for-healthcare/src"
+    if [[ ! -r "$controller_src/catheternav/control/controller.py" ]]; then
+      echo "The follow controller requires the sibling hackathon checkout: $controller_src" >&2
+      exit 1
+    fi
+    export PYTHONPATH="$controller_src${PYTHONPATH:+:$PYTHONPATH}"
+    ;;
+  *) echo "Expected --controller forward or follow, got: $controller" >&2; exit 2 ;;
+esac
+export I4H_CATHETER_CONTROLLER="$controller"
+
 run_dir="$root/runs/endoluminal_navigation/$run_name"
 mkdir -p -- "$(dirname -- "$run_dir")"
 if ! mkdir -- "$run_dir"; then
@@ -95,9 +112,9 @@ status=0
 "$root/run.sh" endoluminal_navigation --rule-based --headless \
   --patient-twin "$twin" --navigation-route "$route" --run-dir "$run_dir" \
   --episode-steps "$steps" --fluoro-device "$fluoro_device" "${camera_args[@]}" "${catheter_args[@]}" \
-  --record forward.hdf5 --record-failures || status=$?
+  --record "$controller.hdf5" --record-failures || status=$?
 
-recording="$run_dir/forward.hdf5"
+recording="$run_dir/$controller.hdf5"
 html="$run_dir/playback.html"
 if [[ ! -s "$recording" ]]; then
   echo "The simulator did not produce a recording. See $run_dir/i4h_arena.log" >&2

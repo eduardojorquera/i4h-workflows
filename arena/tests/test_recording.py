@@ -233,7 +233,8 @@ def test_every_diagnostic_stays_aligned_with_the_actions(tmp_path) -> None:
     recorder.begin_episode(0, 1)
     for step in range(5):
         view.step = step
-        recorder.on_step(np.zeros((1, 4), dtype=np.float32), view)
+        telemetry = {"follower_mode": step} if step % 2 else None
+        recorder.on_step(np.zeros((1, 4), dtype=np.float32), view, task_diagnostics=telemetry)
     recorder.end_episode(_result(), keep=True)
     recorder.close()
 
@@ -244,6 +245,7 @@ def test_every_diagnostic_stays_aligned_with_the_actions(tmp_path) -> None:
         assert np.isnan(radius[:3]).all()
         assert not np.isnan(radius[3:]).any()
         assert np.isnan(demo["diagnostics/tip_world_m"][:3]).all()
+        np.testing.assert_allclose(demo["diagnostics/follower_mode"][:], [np.nan, 1, np.nan, 3, np.nan])
 
 
 def test_a_scene_with_nothing_to_measure_records_no_diagnostics(tmp_path) -> None:

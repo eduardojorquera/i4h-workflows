@@ -27,6 +27,9 @@ import yaml
 from i4h_common.centerline import ordered_centerline_lumen
 from i4h_common.patient_twin import PatientTwin
 
+# Stable numeric codes stored in the per-frame HDF5 follower_mode column.
+FOLLOWER_MODES = ("advance", "steer", "off_route", "wiggle", "retract", "hold", "failed")
+
 #: Arc spacing the centerline is resampled to, in millimetres.
 #:
 #: Owned here because two consumers have to agree on it: the Scene seeds the rod

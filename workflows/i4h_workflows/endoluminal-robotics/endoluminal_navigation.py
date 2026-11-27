@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Endoluminal navigation workflow with synchronized fluoroscopy."""
 
+import os
+
 from i4h_engine.graph import TaskGraph, task
 from i4h_engine.interface import Workflow
 from i4h_workflow_modes.idle import idle
@@ -21,6 +23,14 @@ def success(ctx) -> object:
     return ctx.scene.termination("success")
 
 
+def rule_based() -> TaskGraph:
+    if os.environ.get("I4H_CATHETER_CONTROLLER") == "follow":
+        return TaskGraph(description="Follow the catheter route with measured tip feedback.").flow(
+            task("basic/catheter_follow")
+        )
+    return TaskGraph(description="Constant forward catheter feed at 9 mm/s.").flow(task("basic/catheter_forward"))
+
+
 WORKFLOW = Workflow(
     scene="endoluminal_navigation",
     success=success,
@@ -35,9 +45,7 @@ WORKFLOW = Workflow(
         ),
         "policy_n17": lambda: policy("gr00t_n17/catheter_navigation", until=success),
         "replay": replay,
-        "rule-based": lambda: TaskGraph(description="Constant forward catheter feed at 9 mm/s.").flow(
-            task("basic/catheter_forward")
-        ),
+        "rule-based": rule_based,
         "demo": lambda: TaskGraph(description="Deterministic catheter/fluoroscopy demonstration.").flow(
             task("basic/catheter_sweep")
         ),

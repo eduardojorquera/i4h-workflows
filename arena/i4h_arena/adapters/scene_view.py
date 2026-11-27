@@ -12,6 +12,7 @@ the reads are cached per tick so a workflow with several active nodes pays once.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -63,6 +64,7 @@ class ArenaSceneView:
         camera_aliases: dict[str, str] | None = None,
         joint_state_providers: dict[str, Any] | None = None,
         diagnostics_provider: Any | None = None,
+        observation_providers: dict[tuple[str, str], Callable[[], Any]] | None = None,
         root_relative: bool = False,
     ) -> None:
         self._env = env
@@ -81,6 +83,7 @@ class ArenaSceneView:
         self._camera_aliases = camera_aliases or {}
         self._joint_state_providers = joint_state_providers or {}
         self._diagnostics_provider = diagnostics_provider
+        self._observation_providers = observation_providers or {}
         self._root_relative = root_relative
         self._cache: dict[str, Any] = {}
         self._termination_pending_reset = np.zeros(self.num_envs, dtype=bool)
@@ -456,6 +459,10 @@ class ArenaSceneView:
         """Read a controller-facing observation captured by IsaacLab after reset/step."""
         key = f"observation:{group}:{name}"
         if key not in self._cache:
+            provider = self._observation_providers.get((group, name))
+            if provider is not None:
+                self._cache[key] = _np(provider())
+                return self._cache[key]
             obs_buf = getattr(self._env.unwrapped, "obs_buf", None)
             if not isinstance(obs_buf, dict):
                 raise KeyError("environment exposes no grouped observation buffer")

@@ -354,6 +354,7 @@ class CatheterEmbodiment:
         )
         #: Distal centerline point the tip has to reach, in Isaac world metres.
         #: Stays ``None`` without a twin, where there is no vessel to navigate.
+        self.navigation_route = None
         self.navigation_target_world_m: tuple[float, float, float] | None = None
         self._rod_handle: CatheterRodHandle | None = None
         if patient_twin_manifest is not None:
@@ -370,6 +371,7 @@ class CatheterEmbodiment:
             self.rod_spec.use_navigation_inlet = True
         else:
             route = navigation_route_for_twin(twin)
+        self.navigation_route = route
         path_world_m = route.path_world_m
         path_length = route.total_length_m
         allowance_m = insertion_allowance_m()
