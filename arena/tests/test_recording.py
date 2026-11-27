@@ -103,6 +103,47 @@ def test_records_the_display_independent_signal_beside_the_image(tmp_path) -> No
         assert np.allclose(signal[-1], 0.75)
 
 
+def test_camera_geometry_is_saved_with_the_rgb_read_that_produced_it(tmp_path):
+    from i4h_arena.adapters.scene_view import ArenaSceneView
+    from i4h_common.types import JointState
+
+    class Sensor:
+        reads = 0
+
+        @property
+        def data(self):
+            self.reads += 1
+            frame_id = self.reads
+            rgb = np.full((1, 3, 4, 3), frame_id, dtype=np.uint8)
+            return SimpleNamespace(
+                output={"rgb": rgb, "attenuation": rgb[..., :1].astype(np.float32)},
+                recording_geometry={"catheter_uv": np.array([[frame_id / 10, 0.5, 1]])},
+            )
+
+    sensor = Sensor()
+    env = SimpleNamespace(unwrapped=SimpleNamespace(scene={"fluoroscopy": sensor}, num_envs=1))
+    joints = JointState(pos=np.zeros((1, 1)), vel=np.zeros((1, 1)), names=("j0",))
+    provider = SimpleNamespace(joint_state=lambda: joints)
+    view = ArenaSceneView(env, cameras=("fluoroscopy",), joint_state_providers={"robot": provider})
+    workflow = SimpleNamespace(name="example", mode="rule-based", scene="example_scene")
+    path = tmp_path / "recording.hdf5"
+    recorder = EpisodeRecorder(path, workflow=workflow, cameras=("fluoroscopy",))
+    try:
+        recorder.begin_episode(0, 1)
+        for _ in range(2):
+            view.invalidate()
+            recorder.on_step(np.zeros((1, 6), dtype=np.float32), view)
+        recorder.end_episode(_result(), keep=True)
+    finally:
+        recorder.close()
+
+    with h5py.File(path, "r") as handle:
+        demo = handle["data/demo_0"]
+        np.testing.assert_array_equal(demo["obs/fluoroscopy"][:, 0, 0, 0], [1, 3])
+        np.testing.assert_allclose(demo["diagnostics/fluoroscopy_catheter_uv"][:, 0, 0], [0.1, 0.3])
+    assert sensor.reads == 4
+
+
 def test_a_view_without_a_signal_records_images_only(tmp_path) -> None:
     path = tmp_path / "recording.hdf5"
     workflow = SimpleNamespace(name="example", mode="teleop", scene="example_scene")

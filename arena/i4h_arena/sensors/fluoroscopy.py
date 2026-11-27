@@ -14,7 +14,7 @@ from isaaclab.sensors.sensor_base import SensorBase
 from isaaclab.utils.configclass import configclass
 from xray_simulator.config import DisplaySettings
 
-from i4h_arena.medical.carm import CArmStateProvider
+from i4h_arena.medical.carm import CArmState, CArmStateProvider
 from i4h_arena.medical.catheter import CatheterState, CatheterStateProvider, StaticCatheterStateProvider
 from i4h_arena.medical.catheter_attenuation import CatheterMaterial
 from i4h_arena.medical.patient_twin import PatientTwin
@@ -29,6 +29,7 @@ class FluoroscopySensorData:
 
     output: dict[str, torch.Tensor] = field(default_factory=dict)
     frame_id: torch.Tensor | None = None
+    recording_geometry: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 class FluoroscopySensor(SensorBase):
@@ -46,6 +47,11 @@ class FluoroscopySensor(SensorBase):
         self._patient_twin = (
             PatientTwin.load(cfg.patient_twin_manifest) if cfg.patient_twin_manifest is not None else None
         )
+        self._centerline_world_m: np.ndarray | None = None
+        if cfg.record_playback_overlays and self._patient_twin is not None:
+            centerline = self._patient_twin.centerline()
+            if centerline is not None:
+                self._centerline_world_m = self._patient_twin.patient_mm_to_world(centerline.points_mm)
         self._catheter_provider: CatheterStateProvider | None = None
         self._carm_provider: CArmStateProvider | None = None
         self._dsa_brightness = 1.0
@@ -168,6 +174,28 @@ class FluoroscopySensor(SensorBase):
             tensor = torch.as_tensor(values, device=self._device)
             self._data.output[name][mask] = tensor[mask]
         self._data.frame_id[mask] += 1
+        # The recorder stores env 0. Keep its geometry paired with the last
+        # image even when another environment alone is due for an update.
+        if self.cfg.record_playback_overlays and bool(mask[0]):
+            self._data.recording_geometry = self._record_geometry(catheter, carm)
+
+    def _record_geometry(self, catheter: CatheterState, carm: CArmState | None) -> dict[str, np.ndarray]:
+        """Capture normalized detector coordinates from the image's own sensor update."""
+        assert self._renderer is not None
+        points = catheter.positions_world_m[0]
+        centerline = self._centerline_world_m
+        combined = points if centerline is None else np.concatenate((points, centerline))
+        pixels, visible = self._renderer.project_world(combined, carm)
+        visible[: len(points)] &= np.arange(len(points)) < catheter.valid_nodes[0]
+        visible &= np.isfinite(pixels).all(axis=-1)
+        pixels[~visible] = 0
+        projected = np.column_stack((pixels / [self.cfg.width, self.cfg.height], visible)).astype(np.float32)
+        geometry = {}
+        if len(points):
+            geometry["catheter_uv"] = projected[: len(points)]
+        if centerline is not None:
+            geometry["centerline_uv"] = projected[len(points) :]
+        return geometry
 
     def adjust_dsa_gamma(self, delta: float) -> float:
         """Adjust the live DSA brightness using the reference gamma range."""
@@ -236,6 +264,7 @@ class FluoroscopySensorCfg(SensorBaseCfg):
     patient_twin_manifest: str | None = None
     hu_to_mu_preset: str | None = None
     world_bounds_m: tuple[float, float, float, float] = (-0.35, 0.35, -0.30, 0.30)
+    record_playback_overlays: bool = False
     demo_catheter: bool = False
     step_mm: float = 1.0
     slang_device_type: str = "vulkan"

@@ -99,6 +99,9 @@ class EndoluminalNavigationScene(Scene):
                 fluoro_device=self.args.fluoro_device,
                 patient_twin_manifest=self.args.patient_twin,
                 hu_to_mu_preset=self.args.hu_to_mu,
+                record_playback_overlays=(
+                    getattr(self.args, "mode", None) == "rule-based" and bool(getattr(self.args, "record", None))
+                ),
             )
         return IsaacLabArenaEnvironment(
             name=self.name,

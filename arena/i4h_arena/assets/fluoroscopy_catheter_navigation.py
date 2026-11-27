@@ -433,10 +433,12 @@ def make_assets(
     fluoro_device: str = "vulkan",
     patient_twin_manifest: str | None = None,
     hu_to_mu_preset: str | None = None,
+    record_playback_overlays: bool = False,
 ) -> list[ConfigAsset]:
     """Return the patient/C-arm world and custom image sensor."""
     source = FluoroscopyCatheterNavigationSceneCfg(env_spacing=4.0)
     source.fluoroscopy.backend = fluoro_backend
+    source.fluoroscopy.record_playback_overlays = record_playback_overlays
     source.fluoroscopy.dsa = fluoro_backend == "slang"
     source.fluoroscopy.slang_device_type = fluoro_device
     source.fluoroscopy.patient_twin_manifest = patient_twin_manifest

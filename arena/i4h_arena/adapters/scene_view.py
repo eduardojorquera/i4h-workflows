@@ -340,7 +340,8 @@ class ArenaSceneView:
         if key not in self._cache:
             try:
                 sensor = self._scene[self._camera_aliases.get(name, name)]
-                rgb = _np(sensor.data.output[output])
+                data = sensor.data
+                rgb = _np(data.output[output])
             except (KeyError, IndexError, AttributeError, TypeError):
                 logger.debug("camera %s unavailable", name, exc_info=True)
                 self._cache[key] = None
@@ -353,7 +354,13 @@ class ArenaSceneView:
                 data=frame.tobytes(),
                 encoding="rgb8",
             )
+            if output == "rgb":
+                self._cache[f"camera_geometry:{name}"] = getattr(data, "recording_geometry", {})
         return self._cache[key]
+
+    def camera_diagnostics(self, name: str) -> dict[str, np.ndarray]:
+        """Geometry associated with the cached RGB image, with no sensor read."""
+        return self._cache.get(f"camera_geometry:{name}", {})
 
     def diagnostics(self) -> dict[str, Any]:
         """Per-frame measurements of the simulation, for a scene that offers any.

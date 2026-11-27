@@ -185,12 +185,19 @@ class EpisodeRecorder:
         # Recording a vectorized rollout properly needs per-env engine state.
         self._actions.append(np.asarray(action, dtype=np.float32)[0])
         self._states.append(np.asarray(view.joints().pos, dtype=np.float32)[0])
-        self._diagnostics.append(self._frame_diagnostics(view))
+        diagnostics = self._frame_diagnostics(view)
+        self._diagnostics.append(diagnostics)
+        read_camera_geometry = getattr(view, "camera_diagnostics", None)
         for camera in self.cameras:
             frame = view.camera(camera)
             if frame is not None:
                 self._raise_writer_error()
                 self._frame_queue.put((camera, np.asarray(frame.to_array())))
+                if callable(read_camera_geometry):
+                    diagnostics.update(
+                        (f"{camera}_{name}", np.asarray(values, dtype=np.float32))
+                        for name, values in read_camera_geometry(camera).items()
+                    )
             # The viewable image carries the live display mapping, so an operator changing
             # polarity or window mid-episode would change the recording. Store the renderer's
             # own signal too, which no display control can reach.

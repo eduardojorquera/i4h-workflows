@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image
 
 from i4h_arena.medical.vessel_deformation import length_scale_from_affine
+from i4h_common.navigation_route import ROUTE_SPACING_MM, ordered_centerline_lumen
 from i4h_common.patient_twin import PatientTwin
 
 PAGE = """<!doctype html>
@@ -32,20 +33,25 @@ body { margin: 0 auto; max-width: 1100px; padding: 1rem; background: #101921; co
 }
 figure { margin: 0 }
 figcaption { margin: .4rem 0 }
-#fluoroscopy-image { width: 100%; aspect-ratio: 1; object-fit: contain; background: #080d11;
-                     display: block; border-radius: 8px }
-canvas { width: 100%; height: min(68vh, 620px); display: block; background: #172530;
+.detector { position: relative; overflow: hidden; border-radius: 8px; background: #080d11 }
+#fluoroscopy-image { width: 100%; height: auto; display: block }
+#fluoroscopy-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+#vessel-view { width: 100%; height: min(68vh, 620px); display: block; background: #172530;
          border-radius: 8px; touch-action: none; cursor: grab }
 .controls { display: flex; align-items: center; gap: .75rem; margin-top: 1rem }
-input { flex: 1; min-width: 3rem }
+input[type=range] { flex: 1; min-width: 3rem }
+.options { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .75rem }
 </style>
 <h1>Catheter playback</h1>
-<p>Blue vessels · White catheter · Red tip · Amber goal. Drag to rotate.</p>
+<p>Drag to rotate the vessel view. The red marker is the catheter tip and amber marks the goal.</p>
 <div class="views">
-<canvas aria-label="Recorded catheter trajectory in the reference vessel geometry"></canvas>
+<canvas id="vessel-view" aria-label="Recorded catheter trajectory in the reference vessel geometry"></canvas>
 <figure id="fluoroscopy" hidden>
 <figcaption>Fluoroscopy</figcaption>
+<div class="detector">
 <img id="fluoroscopy-image" alt="Recorded fluoroscopy frame">
+<canvas id="fluoroscopy-overlay" aria-hidden="true"></canvas>
+</div>
 </figure>
 </div>
 <div class="controls">
@@ -56,9 +62,14 @@ input { flex: 1; min-width: 3rem }
 <option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option>
 </select></label>
 </div>
+<div class="options">
+<label><input id="rail-colors" type="checkbox"> Black shaft outside the inlet</label>
+<label id="tracking-option" hidden><input id="tracking" type="checkbox"> Fluoroscopy catheter tracking</label>
+<label id="centerlines-option" hidden><input id="centerlines" type="checkbox"> Fluoroscopy centerlines</label>
+</div>
 <script>
-const { vessels, edges, radii, frames, goal, fps, fluoroscopy } = __PLAYBACK_DATA__;
-const canvas = document.querySelector("canvas");
+const { vessels, edges, radii, frames, goal, fps, fluoroscopy, inlet } = __PLAYBACK_DATA__;
+const canvas = document.querySelector("#vessel-view");
 const ctx = canvas.getContext("2d");
 const play = document.querySelector("#play");
 const frame = document.querySelector("#frame");
@@ -66,9 +77,19 @@ const time = document.querySelector("#time");
 const speed = document.querySelector("#speed");
 frame.max = frames.length - 1;
 const fluoroscopyImage = document.querySelector("#fluoroscopy-image");
+const overlay = document.querySelector("#fluoroscopy-overlay");
+const detector = overlay.getContext("2d");
+const railColors = document.querySelector("#rail-colors");
+const tracking = document.querySelector("#tracking");
+const centerlines = document.querySelector("#centerlines");
 if (fluoroscopy) {
   document.querySelector("#fluoroscopy").hidden = false;
   document.querySelector(".views").classList.add("with-fluoroscopy");
+  document.querySelector("#tracking-option").hidden = !fluoroscopy.catheter_uv;
+  document.querySelector("#centerlines-option").hidden = !fluoroscopy.centerline_uv;
+  overlay.width = fluoroscopy.width;
+  overlay.height = fluoroscopy.height;
+  fluoroscopyImage.onload = () => drawDetectorOverlay(Math.floor(cursor));
 }
 let displayedFluoroscopy = -1;
 
@@ -84,6 +105,93 @@ for (const points of [vessels, ...frames]) {
 const center = min.map((v, i) => (v + max[i]) / 2);
 const extent = Math.hypot(...max.map((v, i) => v - min[i])) || 1;
 let yaw = 0.55, pitch = 0.35, cursor = 0, last = null, animation = null;
+
+function inletDistance(point) {
+  return point.reduce((sum, value, axis) => sum + (value - inlet.origin[axis]) * inlet.inward[axis], 0);
+}
+
+function drawCatheter(rod, project) {
+  const inside = new Path2D(), outside = new Path2D();
+  function segment(path, a, b) {
+    path.moveTo(...project(a));
+    path.lineTo(...project(b));
+  }
+  let onRail = railColors.checked && inletDistance(rod[0]) < 0;
+  for (let i = 1; i < rod.length; i++) {
+    const a = rod[i - 1], b = rod[i];
+    if (!onRail) {
+      segment(inside, a, b);
+      continue;
+    }
+    const db = inletDistance(b);
+    if (db < 0) {
+      segment(outside, a, b);
+      continue;
+    }
+    const da = inletDistance(a);
+    const t = da / (da - db);
+    const crossing = a.map((value, axis) => value + t * (b[axis] - value));
+    segment(outside, a, crossing);
+    segment(inside, crossing, b);
+    onRail = false;
+  }
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#91a3ad";
+  ctx.stroke(outside);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#000";
+  ctx.stroke(outside);
+  ctx.strokeStyle = "#fff";
+  ctx.stroke(inside);
+}
+
+function drawDetectorOverlay(index) {
+  const w = overlay.width, h = overlay.height;
+  detector.clearRect(0, 0, w, h);
+  if (!fluoroscopyImage.complete || !fluoroscopyImage.naturalWidth) return;
+  const extent = Math.max(w, h);
+  function segment(a, b) {
+    if (!a[2] || !b[2] || Math.hypot((a[0] - b[0]) * w, (a[1] - b[1]) * h) > 4 * extent) return;
+    detector.moveTo(a[0] * w, a[1] * h);
+    detector.lineTo(b[0] * w, b[1] * h);
+  }
+  function dot(point, radius, color) {
+    const [u, v, valid] = point;
+    if (!valid || u < 0 || u >= 1 || v < 0 || v >= 1) return;
+    detector.beginPath();
+    detector.arc(u * w, v * h, radius, 0, 2 * Math.PI);
+    detector.fillStyle = color;
+    detector.fill();
+  }
+  detector.lineCap = "round";
+  if (centerlines.checked && fluoroscopy.centerline_uv) {
+    const points = fluoroscopy.centerline_uv[index];
+    detector.beginPath();
+    for (const [a, b] of edges) segment(points[a], points[b]);
+    detector.lineWidth = Math.max(1, extent / 256);
+    detector.strokeStyle = "#40dcef";
+    detector.stroke();
+  }
+  if (tracking.checked && fluoroscopy.catheter_uv) {
+    const points = fluoroscopy.catheter_uv[index];
+    detector.beginPath();
+    for (let i = 1; i < points.length; i++) segment(points[i - 1], points[i]);
+    const green = "#60ff40";
+    detector.lineWidth = Math.max(1.5, extent / 160);
+    detector.strokeStyle = green;
+    detector.stroke();
+    for (const point of points) dot(point, Math.max(1.5, extent / 128), green);
+    let tipIndex = points.length - 1;
+    while (tipIndex >= 0 && !points[tipIndex][2]) tipIndex--;
+    const tip = points[tipIndex];
+    if (tip) {
+      const radius = Math.max(3, extent / 85);
+      dot(tip, radius + 1, "#102010");
+      dot(tip, radius, green);
+      dot(tip, radius / 3, "#f5fff5");
+    }
+  }
+}
 
 function draw() {
   const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -119,13 +227,7 @@ function draw() {
   if (goal) dot(goal, "#ffc15e", 5);
   const index = Math.floor(cursor);
   const rod = frames[index];
-  ctx.beginPath();
-  ctx.moveTo(...project(rod[0]));
-  for (const point of rod.slice(1)) ctx.lineTo(...project(point));
-  ctx.lineJoin = "round";
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = "#f2f7fa";
-  ctx.stroke();
+  drawCatheter(rod, project);
   dot(rod[rod.length - 1], "#ff6b6b", 4);
   if (fluoroscopy) {
     const imageIndex = fluoroscopy.frame_indices[index];
@@ -133,6 +235,7 @@ function draw() {
       fluoroscopyImage.src = "data:image/jpeg;base64," + fluoroscopy.images[imageIndex];
       displayedFluoroscopy = imageIndex;
     }
+    drawDetectorOverlay(index);
   }
   frame.value = index;
   time.value = ((index + 1) / fps).toFixed(2) + " s";
@@ -160,6 +263,7 @@ play.onclick = () => {
   play.textContent = "Pause";
   animation = requestAnimationFrame(animate);
 };
+railColors.onchange = tracking.onchange = centerlines.onchange = draw;
 frame.oninput = () => { cursor = Number(frame.value); last = null; draw(); };
 canvas.onpointerdown = (event) => canvas.setPointerCapture(event.pointerId);
 canvas.onpointermove = (event) => {
@@ -174,7 +278,7 @@ new ResizeObserver(draw).observe(canvas);
 """
 
 
-def encode_fluoroscopy(frames: h5py.Dataset, frame_count: int) -> dict:
+def encode_fluoroscopy(frames: h5py.Dataset, frame_count: int) -> dict[str, object]:
     """Encode the recorded RGB frames and reuse consecutive identical images."""
     if frames.ndim != 4 or frames.shape[-1] != 3 or frames.dtype != np.uint8:
         raise ValueError("Fluoroscopy must be recorded as RGB uint8 frames.")
@@ -193,7 +297,22 @@ def encode_fluoroscopy(frames: h5py.Dataset, frame_count: int) -> dict:
             images.append(base64.b64encode(buffer.getvalue()).decode("ascii"))
             previous = frame
         frame_indices.append(len(images) - 1)
-    return {"images": images, "frame_indices": frame_indices}
+    return {
+        "images": images,
+        "frame_indices": frame_indices,
+        "width": frames.shape[2],
+        "height": frames.shape[1],
+    }
+
+
+def read_projection(dataset: h5py.Dataset, frame_count: int, point_count: int) -> list:
+    """Load normalized detector coordinates and clear any missing-frame rows."""
+    if dataset.shape != (frame_count, point_count, 3):
+        raise ValueError(f"Unexpected overlay shape for {dataset.name}: {dataset.shape}")
+    values = dataset[:]
+    valid = np.isfinite(values).all(axis=-1) & (values[..., 2] > 0)
+    values[~valid] = 0
+    return values.astype(np.float64).round(4).tolist()
 
 
 def export_playback(recording: Path, manifest: Path, output: Path, episode: int) -> None:
@@ -207,23 +326,32 @@ def export_playback(recording: Path, manifest: Path, output: Path, episode: int)
         if points is None:
             raise ValueError(f"No recorded catheter trajectory in demo_{episode}. Record with --rule-based.")
         frames = points[:]
+        if frames.ndim != 3 or frames.shape[-1] != 3 or frames.shape[1] < 2 or not len(frames):
+            raise ValueError("The recording must contain at least one frame of catheter points.")
+        if not np.isfinite(frames).all():
+            raise ValueError("The recording contains non-finite catheter positions.")
         target = demo.get("diagnostics/target_world_m")
         goal = None if target is None else target[-1].tolist()
         camera = demo.get("obs/fluoroscopy")
         fluoroscopy = None if camera is None else encode_fluoroscopy(camera, len(frames))
-    if frames.ndim != 3 or frames.shape[-1] != 3 or frames.shape[1] < 2 or not len(frames):
-        raise ValueError("The recording must contain at least one frame of catheter points.")
-    if not np.isfinite(frames).all():
-        raise ValueError("The recording contains non-finite catheter positions.")
+        if fluoroscopy is not None:
+            for name, count in (("catheter_uv", frames.shape[1]), ("centerline_uv", len(centerline.points_mm))):
+                projection = demo.get(f"diagnostics/fluoroscopy_{name}")
+                if projection is not None:
+                    fluoroscopy[name] = read_projection(projection, len(frames), count)
 
     # Use the same world transform for vessel coordinates and lumen radii.
     radius_scale = length_scale_from_affine(twin.world_from_patient_m) * 0.001
+    route_mm, _ = ordered_centerline_lumen(centerline.points_mm, centerline.edges, target_spacing_mm=ROUTE_SPACING_MM)
+    inlet_world_m = twin.patient_mm_to_world(route_mm[:2])
+    inward = inlet_world_m[1] - inlet_world_m[0]
     data = {
         "vessels": twin.patient_mm_to_world(centerline.points_mm).round(6).tolist(),
         "edges": centerline.edges.tolist(),
         "radii": (centerline.radii_mm.reshape(-1) * radius_scale).round(6).tolist(),
         "frames": frames.astype(np.float64).round(6).tolist(),
         "goal": goal,
+        "inlet": {"origin": inlet_world_m[0].tolist(), "inward": inward.tolist()},
         "fluoroscopy": fluoroscopy,
         "fps": 30,  # Endoluminal navigation records one sample per 30 Hz control tick.
     }

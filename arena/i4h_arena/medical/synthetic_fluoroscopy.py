@@ -63,6 +63,11 @@ class SyntheticFluoroscopyRenderer:
             "attenuation": attenuation,
         }
 
+    def project_world(self, points_world_m: np.ndarray, carm: object | None) -> tuple[np.ndarray, np.ndarray]:
+        del carm
+        pixels = self._project_catheter(points_world_m)
+        return pixels, np.isfinite(pixels).all(axis=-1)
+
     def _project_catheter(self, points_world_m: np.ndarray) -> np.ndarray:
         # The zero-angle AP C-arm projects along world Z, so its detector plane
         # is world X/Y. The patient-backed renderer derives this plane from CArmState.

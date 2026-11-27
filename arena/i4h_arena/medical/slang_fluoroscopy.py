@@ -525,6 +525,10 @@ class SlangFluoroscopyRenderer:
         low = max(center - 0.5 * width, 0.0)
         self._display = replace(self._display, log_window=(low, low + width))
 
+    def project_world(self, points_world_m: np.ndarray, carm: CArmState | None) -> tuple[np.ndarray, np.ndarray]:
+        """Project env 0 geometry onto the same detector as the recorded frame."""
+        return self._project_catheter(points_world_m, self._projection_for(carm, 0))
+
     def _project_catheter(
         self,
         points_world_m: np.ndarray,

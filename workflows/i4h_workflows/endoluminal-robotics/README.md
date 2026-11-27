@@ -78,6 +78,13 @@ new run. The same export command adds a synchronized fluoroscopy panel when
 the recording contains images. Rendering and storing the images adds work to
 the headless run. Existing vessel-only recordings still export as before.
 
+The playback checkbox **Black shaft outside the inlet** colors the external
+shaft black and the inserted shaft white. Re-export an existing recording to
+use this view. New forward recordings with fluoroscopy also capture the
+detector coordinates needed for separate **Fluoroscopy catheter tracking**
+(green) and **Fluoroscopy centerlines** (cyan, including every branch) checkboxes.
+Record a new run with fluoroscopy enabled to get those two overlays.
+
 To record a moving C-arm, prefix the headless command with
 `I4H_CATHETER_CARM_SWEEP_DEG_S=12` and omit `--no-cameras`. The single
 fluoroscopy view sweeps between AP and lateral, reversing at each end.
