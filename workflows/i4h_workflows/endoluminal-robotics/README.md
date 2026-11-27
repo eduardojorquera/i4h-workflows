@@ -65,6 +65,8 @@ arena/.venv/bin/python scripts/catheter_playback.py "$RUN/forward.hdf5" \
 The controller requests constant forward insertion at 9 mm/s with zero rotation
 and steering. It stops on arrival or the episode limit. A capped run can exit
 with an unsuccessful status and still save a trajectory with `--record-failures`.
+The terminal and run log show completed steps and straight-line tip-to-target
+distance in millimetres every 60 steps.
 
 Open `playback.html` in a browser. Play or scrub through the recorded rod, drag to
 rotate the view, and adjust playback speed. The browser draws the reference
@@ -76,12 +78,42 @@ new run. The same export command adds a synchronized fluoroscopy panel when
 the recording contains images. Rendering and storing the images adds work to
 the headless run. Existing vessel-only recordings still export as before.
 
+To record a moving C-arm, prefix the headless command with
+`I4H_CATHETER_CARM_SWEEP_DEG_S=12` and omit `--no-cameras`. The single
+fluoroscopy view sweeps between AP and lateral, reversing at each end.
+Set the rate from 0 to 30 degrees per simulated second. The default is 0,
+which holds the original angle. Playback shows the angle changes in the
+existing fluoroscopy panel.
+
 To start farther upstream, prefix the headless command with
 `I4H_CATHETER_INSERTION_ALLOWANCE_MM=462`. For the connected s0011 twin above,
 this places the tip about 20 mm before the iliac bifurcation, roughly 342 mm
 upstream of the default start. The value is the distance left along the route.
 At 9 mm/s, the 600-step episode can command at most 180 mm of insertion, so
 keep `--record-failures` to save this partial traversal for playback.
+
+### Fixed-length catheter with an external guide rail
+
+For the standalone `endoluminal_navigation` workflow, set
+`I4H_CATHETER_GUIDE_RAIL=1` alongside the upstream insertion allowance:
+
+```bash
+TWIN=patients_data/patient_twins/s0011_aorta_bif_connected/patient_twin.yaml
+RUN="runs/endoluminal_navigation/$(date +%Y%m%d_%H%M%S)"
+I4H_CATHETER_GUIDE_RAIL=1 I4H_CATHETER_INSERTION_ALLOWANCE_MM=462 \
+  ./run.sh endoluminal_navigation --rule-based --headless \
+  --patient-twin "$TWIN" --run-dir "$RUN" --record forward.hdf5 --record-failures
+
+arena/.venv/bin/python scripts/catheter_playback.py "$RUN/forward.hdf5" \
+  --patient-twin "$TWIN" --output "$RUN/playback.html"
+```
+
+This keeps the catheter length from the default 120 mm allowance. On s0011,
+about 174 mm starts inside the lumen and 342 mm starts on a straight rail
+behind the access point. The rail constrains lateral motion behind the inlet
+and permits axial feed. It omits sheath friction. The full shaft is part of
+the recording. Add `--no-cameras` for a faster vessel-only recording.
+The 600-step cap still applies.
 
 ### Patient CT
 

@@ -870,7 +870,7 @@ def test_the_embodiment_rails_the_drive_onto_the_seeded_path():
     """
     body = source_of(PLAIN_CATHETER, "_align_to_patient_centerline")
 
-    assert "self.action_config.catheter.route_world_m = self.rod_spec.initial_path_world_m" in body
+    assert "self.action_config.catheter.route_world_m = self.rod_spec.feed_path_world_m" in body
 
 
 def test_a_route_less_scene_still_has_a_drive():

@@ -272,3 +272,43 @@ def test_the_tip_taper_reaches_the_buffers_the_solve_reads(rod_factory, envs):
         # And it is the distal end of each rod that softened, not the proximal.
         per_rod = stiffness[:, 0].reshape(rods, edges)
         assert (per_rod[:, -1] < per_rod[:, 0]).all()
+
+
+def test_external_guide_keeps_the_full_length_and_anatomical_route():
+    route = ((0.0, 0.0, 0.0), (0.2, 0.0, 0.0), (0.2, 0.4, 0.0))
+    spec = CatheterRodSpec(
+        origin_world_m=(-0.3, 0.0, 0.0),
+        length_m=0.5,
+        num_segments=100,
+        initial_path_world_m=route,
+        external_guide_length_m=0.3,
+    )
+    points = spec.initial_positions()
+    np.testing.assert_allclose(points[0], [-0.3, 0, 0], atol=1e-7)
+    np.testing.assert_allclose(points[60], route[0], atol=1e-7)
+    np.testing.assert_allclose(points[-1], route[1], atol=1e-7)
+    np.testing.assert_allclose(np.linalg.norm(np.diff(points, axis=0), axis=1), 0.005, atol=1e-7)
+    assert spec.feed_path_world_m == (spec.origin_world_m, *route)
+    np.testing.assert_allclose(CatheterRodHandle(spec).reference_path_world_m, route)
+
+
+def test_external_guide_projects_only_movable_particles_behind_the_inlet(tmp_path, monkeypatch):
+    wp = pytest.importorskip("warp")
+    from i4h_arena.medical.catheter_guide import _project_external_guide
+
+    monkeypatch.setattr(wp.config, "kernel_cache_dir", str(tmp_path / "warp"))
+    points = wp.array(
+        [(-0.2, 0, 0), (-0.12, 0.01, 0), (-0.04, 0.02, 0), (0.04, 0.03, 0), (-0.08, 0.04, 0)],
+        dtype=wp.vec3,
+        device="cpu",
+    )
+    inverse_mass = wp.array([0.0, 1.0, 0.0, 1.0, 1.0], dtype=float, device="cpu")
+    wp.launch(
+        _project_external_guide,
+        dim=5,
+        inputs=[points, inverse_mass, wp.vec3(0, 0, 0), wp.vec3(1, 0, 0), 5, 0.08],
+        device="cpu",
+    )
+    np.testing.assert_allclose(
+        points.numpy(), [[-0.2, 0, 0], [-0.12, 0, 0], [-0.04, 0.02, 0], [0.04, 0.03, 0], [-0.08, 0.04, 0]]
+    )

@@ -391,7 +391,12 @@ class CatheterEmbodiment:
     fluoroscopy_observation_enabled = True
     tags: ClassVar[list[str]] = ["embodiment", "medical", "catheter"]
 
-    def __init__(self, patient_twin_manifest: str | None = None) -> None:
+    def __init__(
+        self, patient_twin_manifest: str | None = None, *, external_guide: bool = False
+    ) -> None:
+        if external_guide and patient_twin_manifest is None:
+            raise ValueError("The guide rail requires a patient twin.")
+        self._external_guide = external_guide
         self.scene_config = _CatheterSceneCfg()
         self.action_config = _ActionsCfg()
         # Rod geometry belongs to the physics spec now that Newton's manager
@@ -412,6 +417,8 @@ class CatheterEmbodiment:
         self.action_config.carm_orbit.isocenter_world_m = tuple(float(value) for value in twin.isocenter_world_m)
         centerline = twin.centerline()
         if centerline is None:
+            if self._external_guide:
+                raise ValueError("The guide rail requires a patient twin with a centerline.")
             return
         # Spacing comes from i4h_common rather than a literal here because
         # dataset conversion resamples the same centerline to label the goal
@@ -432,7 +439,17 @@ class CatheterEmbodiment:
         direction = path_world_m[1] - path_world_m[0]
         direction /= np.linalg.norm(direction)
 
-        origin = tuple(float(value) for value in start)
+        external_length = 0.0
+        if self._external_guide:
+            total_length = route_initial_catheter_length_m(path_length)
+            external_length = total_length - length
+            if external_length < 0.0:
+                raise ValueError(
+                    f"The guide rail requires an insertion allowance of at least {DEFAULT_INSERTION_ALLOWANCE_M * 1000:g} mm."
+                )
+            length = total_length
+        self.rod_spec.external_guide_length_m = external_length
+        origin = tuple(float(value) for value in start - external_length * direction)
         track_direction = tuple(float(value) for value in direction)
         self.scene_config.catheter_root.init_state.pos = origin
         self.rod_spec.origin_world_m = origin
@@ -471,10 +488,9 @@ class CatheterEmbodiment:
             sweeps = self.rod_spec.containment_cleanup_iterations
         self.rod_spec.containment_cleanup_iterations = sweeps if stage == "post" else 0
         self.rod_spec.initial_path_world_m = tuple(tuple(float(value) for value in point) for point in path_world_m)
-        # The drive feeds the root along the same polyline the rod is seeded on,
-        # so arc zero is where the root already sits and the first prescribed
-        # pose is the one it was seeded with.
-        self.action_config.catheter.route_world_m = self.rod_spec.initial_path_world_m
+        # Drive arc zero is the seeded root, including any external guide.
+        # Navigation observations and the goal continue to use the vessel route.
+        self.action_config.catheter.route_world_m = self.rod_spec.feed_path_world_m
         # Hold the traversed shaft on the route and leave the working length
         # free. The shaft behind the tip has already been somewhere and has no
         # freedom left to spend, which is what a wire inside an introducer and

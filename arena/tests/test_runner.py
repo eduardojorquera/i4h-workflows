@@ -781,6 +781,31 @@ def test_reset_abort_obeys_retries_and_empty_recording_policy(tmp_path, record_f
         assert len(handle["data"]) == (4 if record_failures and terminal_step > 1 else 0)
 
 
+def test_episode_progress_samples_start_periodic_and_final_steps(tmp_path, caplog):
+    from i4h_engine.executor import Engine
+
+    simulation, _path = _boundary_runner(tmp_path, terminal_step=1000)
+    sampled_steps = []
+
+    def read_progress():
+        step = simulation.env.steps
+        sampled_steps.append(step)
+        return f"tip to target {300 - step:.1f} mm"
+
+    simulation.scene.make_progress_reader = lambda _view: read_progress
+    simulation.max_steps = 65
+    graph = _boundary_graph(simulation.env, outcome="running")
+    try:
+        with caplog.at_level("INFO", logger="i4h_arena.runner"):
+            simulation._run_episode(Engine(graph, max_steps=65), 0, 1)
+    finally:
+        simulation.recorder.close()
+
+    assert sampled_steps == [0, 60, 65]
+    assert "step 60/65 | tip to target 240.0 mm" in caplog.text
+    assert "step 65/65 | tip to target 235.0 mm" in caplog.text
+
+
 def test_engine_timeout_result_is_preserved_after_reset(tmp_path):
     from i4h_engine.executor import Engine
 

@@ -359,9 +359,8 @@ class ArenaSceneView:
         """Per-frame measurements of the simulation, for a scene that offers any.
 
         Empty when the scene passed no provider, which is the normal case. The
-        recorder calls this once per recorded frame and nothing else does, so a
-        provider that has to read physics state off the device only pays for
-        that sync while a recording is actually being written.
+        recorder and periodic progress reporting share the per-frame cache,
+        so the provider reads physics state at most once per frame.
         """
         if self._diagnostics_provider is None:
             return {}

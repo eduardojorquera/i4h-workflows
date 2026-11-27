@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -62,7 +63,10 @@ class EndoluminalNavigationScene(Scene):
         from i4h_arena.embodiments.catheter import CatheterEmbodiment, CatheterRLEmbodiment
 
         embodiment = CatheterRLEmbodiment if self._wants_flat_rl_observations else CatheterEmbodiment
-        return embodiment(patient_twin_manifest=self.args.patient_twin)
+        return embodiment(
+            patient_twin_manifest=self.args.patient_twin,
+            external_guide=os.environ.get("I4H_CATHETER_GUIDE_RAIL") == "1",
+        )
 
     @property
     def _vessel_only(self) -> bool:
@@ -137,7 +141,7 @@ class EndoluminalNavigationScene(Scene):
         if self._vessel_only and self._navigation_target_world_m is not None:
             import numpy as np
 
-            route = np.asarray(self._embodiment.rod_spec.initial_path_world_m)
+            route = np.asarray(self._embodiment.rod_spec.feed_path_world_m)
             lower, upper = route.min(axis=0), route.max(axis=0)
             center = (lower + upper) * 0.5
             extent = max(float(np.linalg.norm(upper - lower)), 0.15)
@@ -171,6 +175,19 @@ class EndoluminalNavigationScene(Scene):
                 trajectory_only=getattr(self.args, "mode", None) == "rule-based",
             ),
         )
+
+    def make_progress_reader(self, view: ArenaSceneView) -> Callable[[], str] | None:
+        """Sample the same tip-to-target distance as the recording."""
+        if getattr(self.args, "mode", None) != "rule-based":
+            return None
+
+        def read() -> str:
+            distance = view.diagnostics().get("tip_target_distance_m")
+            if distance is None or not math.isfinite(distance):
+                return "tip to target unavailable"
+            return f"tip to target {distance * 1000:.1f} mm"
+
+        return read
 
     def _joint_state_providers(self, env: Any, catheter: Any, carm_orbit: Any) -> dict[str, Any]:
         """Recorded procedure state for this scene.

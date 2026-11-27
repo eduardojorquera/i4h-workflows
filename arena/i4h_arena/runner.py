@@ -34,6 +34,7 @@ from i4h_engine.status import WorkflowStatus
 from i4h_engine.task import TickContext
 
 logger = logging.getLogger("i4h_arena.runner")
+_EPISODE_PROGRESS_INTERVAL = 60
 _ACTIVE_RUNNER: SimulationRunner | None = None
 
 
@@ -447,6 +448,24 @@ class SimulationRunner:
         if self.recorder is not None:
             self.recorder.begin_episode(episode, attempt, initial_state=initial_state)
 
+        make_progress_reader = getattr(self.scene, "make_progress_reader", None)
+        progress_reader = make_progress_reader(self._view) if callable(make_progress_reader) else None
+        completed_steps = 0
+
+        def log_progress() -> None:
+            assert progress_reader is not None
+            logger.info(
+                "episode %s attempt %s | step %s/%s | %s",
+                episode + 1,
+                attempt,
+                completed_steps,
+                self.max_steps,
+                progress_reader(),
+            )
+
+        if progress_reader is not None:
+            log_progress()
+
         #: Termination terms that made IsaacLab reset env 0 inside the last
         #: ``env.step`` and that the loop has not acted on yet.
         reset_by: tuple[str, ...] | None = None
@@ -528,9 +547,16 @@ class SimulationRunner:
                 # images and joints behind; recording them would end every
                 # such demo on a frame from a different episode.
                 self.recorder.on_step(self._actuation.numpy(), self._view)
+            if progress_reader is not None:
+                completed_steps += 1
+                if recording and completed_steps % _EPISODE_PROGRESS_INTERVAL == 0:
+                    log_progress()
             if self.publisher is not None:
                 active = engine.active_nodes
                 self.publisher.publish(self._view, node=active[0] if active else "", episode_index=episode)
+
+        if progress_reader is not None and recording and completed_steps % _EPISODE_PROGRESS_INTERVAL:
+            log_progress()
 
         if not engine.status.is_terminal:
             # Only a closed simulator stops the loop above with the workflow

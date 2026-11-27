@@ -89,3 +89,33 @@ def test_constant_forward_feed_until_arrival():
 
     arrived[:] = True
     assert controller.tick(ctx) is Status.SUCCESS
+
+
+def test_forward_feed_can_sweep_between_ap_and_lateral(monkeypatch):
+    from i4h_common.types import JointState
+
+    monkeypatch.setenv("I4H_CATHETER_CARM_SWEEP_DEG_S", "12")
+    controller = CatheterForward()
+    act = _Actuation()
+    joints = JointState(pos=np.array([[np.pi / 4]]), vel=np.zeros((1, 1)), names=("carm_orbit_rad",))
+    ctx = SimpleNamespace(
+        act=act, scene=SimpleNamespace(termination=lambda _: np.array([False]), joints=lambda _: joints),
+        num_envs=1, dt=1 / 30, node_step=0,
+    )
+    controller.on_enter(ctx, object())
+
+    commands = []
+    for step in range(600):
+        ctx.node_step = step
+        assert controller.tick(ctx) is Status.RUNNING
+        commands.append(act.value[0].copy())
+
+    commands = np.asarray(commands)
+    np.testing.assert_allclose(commands[:, 0], 0.009)
+    np.testing.assert_array_equal(commands[:, 1:3], 0)
+    orbit_deg = 45 + np.degrees(np.cumsum(commands[:, 3], dtype=np.float64) * ctx.dt)
+    assert orbit_deg.min() >= -1e-4
+    assert orbit_deg.max() <= 90 + 1e-4
+    assert orbit_deg.min() < 0.3
+    assert orbit_deg.max() > 89.7
+    assert commands[0, 3] > 0 and commands[150, 3] < 0 and commands[350, 3] > 0

@@ -502,6 +502,7 @@ def containment_report(
     lumen_radii_m: Any,
     segment_length_m: float,
     kink_radius_m: float = 0.010,
+    open_inlet: bool = False,
 ) -> dict[str, float]:
     """How far the rod sits outside the lumen, and what it did to its own chords.
 
@@ -572,6 +573,9 @@ def containment_report(
     closest, edge, span = nearest_on_polyline(points, path)
     wall = radii[:-1][edge] + span * (radii[1:][edge] - radii[:-1][edge])
     penetration = np.linalg.norm(points - closest, axis=1) - wall
+    if open_inlet:
+        inward = path[1] - path[0]
+        penetration = penetration[(points - path[0]) @ inward >= 0.0]
 
     chords = np.linalg.norm(np.diff(points, axis=0), axis=1)
     percent = 100.0 / float(segment_length_m)
@@ -603,7 +607,7 @@ def containment_report(
     else:
         first_kinked, last_kinked = -1, -1
     return {
-        "worst_penetration_mm": float(penetration.max()) * 1000.0,
+        "worst_penetration_mm": float(penetration.max()) * 1000.0 if penetration.size else 0.0,
         "particles_outside": int((penetration > 0.0).sum()),
         "num_particles": int(points.shape[0]),
         "chord_min_pct": float(chords.min()) * percent,
@@ -881,6 +885,7 @@ class CatheterRodSpec:
     drive_mount_local: tuple[float, float, float] = (0.0, 0.0, 0.0)
     initial_path_world_m: tuple[tuple[float, float, float], ...] | None = None
     lumen_radii_m: tuple[float, ...] | None = None
+    external_guide_length_m: float = 0.0
     physical_rotational_inertia: bool = True
     containment_stage: str = "post"
     track_guidance: bool = False
@@ -936,6 +941,10 @@ class CatheterRodSpec:
             raise ValueError(f"containment_stage must be 'pre' or 'post', got {self.containment_stage!r}")
         if not 0.0 < self.tip_bend_fraction <= 1.0:
             raise ValueError(f"tip_bend_fraction must be in (0, 1], got {self.tip_bend_fraction}")
+        if not 0.0 <= self.external_guide_length_m < self.length_m:
+            raise ValueError("external guide length must be nonnegative and shorter than the catheter")
+        if self.external_guide_length_m and self.initial_path_world_m is None:
+            raise ValueError("an external guide requires an anatomical route")
         if self.lumen_radii_m is not None:
             if self.initial_path_world_m is None:
                 raise ValueError("lumen_radii_m describes initial_path_world_m, which is unset")
@@ -968,6 +977,13 @@ class CatheterRodSpec:
     def wants_vessel(self) -> bool:
         return bool(self.vessel_enabled) and self.patient_twin_manifest is not None
 
+    @property
+    def feed_path_world_m(self) -> tuple[tuple[float, float, float], ...] | None:
+        """Path used for feeding and seeding, including the guide behind the inlet."""
+        if self.external_guide_length_m and self.initial_path_world_m is not None:
+            return (self.origin_world_m, *self.initial_path_world_m)
+        return self.initial_path_world_m
+
     def initial_positions(self) -> np.ndarray:
         """Initial particle positions along the vessel path or straight entry axis.
 
@@ -984,7 +1000,7 @@ class CatheterRodSpec:
             )
         from i4h_arena.medical.centerline import sample_polyline
 
-        path = np.asarray(self.initial_path_world_m, dtype=np.float32)
+        path = np.asarray(self.feed_path_world_m, dtype=np.float32)
         distances = np.linspace(0.0, float(self.length_m), self.num_points)
         return np.asarray(sample_polyline(path, distances), dtype=np.float32)
 
@@ -1151,6 +1167,7 @@ class CatheterRodHandle:
             path_world_m=np.asarray(spec.initial_path_world_m, dtype=np.float64),
             lumen_radii_m=np.asarray(spec.lumen_radii_m, dtype=np.float64),
             segment_length_m=float(spec.segment_length_m),
+            open_inlet=bool(spec.external_guide_length_m),
         )
         if self._vessel is not None:
             from .catheter_diagnostics import tube_surface_gaps_m
@@ -1257,7 +1274,14 @@ class CatheterRodHandle:
         spec = self._spec
         self._vessel = self._build_vessel()
         contact_iterations = int(os.environ.get(CONTACT_ITERATIONS_ENV_VAR, spec.contact_coupling_iterations))
-        solver = CathRodSolver(
+        solver_type = CathRodSolver
+        guide_kwargs = {}
+        if spec.external_guide_length_m:
+            from i4h_arena.medical.catheter_guide import GuidedCathRodSolver
+
+            solver_type = GuidedCathRodSolver
+            guide_kwargs = {"guide_inlet": spec.initial_path_world_m[0]}
+        solver = solver_type(
             rod_config,
             num_envs=spec.num_envs,
             collision_mesh=None,
@@ -1284,6 +1308,7 @@ class CatheterRodHandle:
             containment_cleanup_rounds=int(cleanup_rounds_override() or spec.containment_cleanup_rounds),
             containment_cleanup_relaxation=float(spec.containment_cleanup_relaxation),
             contact_coupling_iterations=contact_iterations,
+            **guide_kwargs,
         )
         print(
             f"[catheter solver] contact iterations={contact_iterations} "
@@ -1338,7 +1363,7 @@ class CatheterRodHandle:
         spec = self._spec
         if not spec.track_guidance or spec.initial_path_world_m is None:
             return None
-        return np.asarray(spec.initial_path_world_m, dtype=np.float32)
+        return np.asarray(spec.feed_path_world_m, dtype=np.float32)
 
     def _proximal_feed_span(self) -> int:
         """Nodes spanned by the insertion direction; ``1`` keeps the first segment.
@@ -1399,6 +1424,19 @@ class CatheterRodHandle:
                 f"{self._spec.patient_twin_manifest} has no centerline artifacts, so the "
                 "deformable vessel cannot be built; pass vessel_enabled=False to run without one"
             )
+        if self._spec.external_guide_length_m:
+            # The navigation access endpoint can differ from the centerline
+            # tree's default root; choose its actual adjacent lumen segment.
+            inlet = np.asarray(self._spec.initial_path_world_m[0])
+            nodes = vessel.positions_per_env[0]
+            distances = np.linalg.norm(nodes - inlet, axis=1)
+            root = int(distances.argmin())
+            edges = vessel.edges.numpy()[: vessel.edges_per_env]
+            neighbors = np.concatenate((edges[edges[:, 0] == root, 1], edges[edges[:, 1] == root, 0]))
+            if distances[root] > 1e-4 or len(neighbors) != 1:
+                raise ValueError("The external guide must meet an endpoint of the vessel centerline.")
+            vessel.open_root = root
+            vessel.open_root_neighbor = int(neighbors[0])
         return vessel
 
 
